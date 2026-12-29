@@ -10,6 +10,7 @@ pub const CANVAS_MEM_SPARK: u32 = 3
 pub const CANVAS_DISK_SPARK: u32 = 4
 pub const CANVAS_NET_SPARK: u32 = 5
 pub const CANVAS_GPU_SPARK: u32 = 6
+pub const CANVAS_MEM_STACK: u32 = 7
 
 /// Fixed-capacity ring buffer for chart histories (zero steady-state allocations).
 pub struct RingBuf {
@@ -277,21 +278,30 @@ pub enum SortCol {
     Pid
 }
 
-/// Accessible color themes.
+/// Built-in color themes. `Terminal` inherits the terminal's own colors.
 @derive(Copy, Eq)
 pub enum ThemeMode {
     Terminal
+    GruvboxMaterial
+    CatppuccinMocha
+    TokyoNight
+    KanagawaWave
+    RosePine
+    Nord
+    EverforestDark
+    OneDarkPro
+    Dracula
+    SolarizedDark
     Dark
     Light
     HighContrast
-    Nord
-    Catppuccin
-    Gruvbox
-    RosePine
 }
 
-pub const PRESETS: [ThemeMode; 8] = [
-    .Terminal, .Dark, .Light, .HighContrast, .Nord, .Catppuccin, .Gruvbox, .RosePine,
+/// Order used by the `T` key and the Colors dialog.
+pub const PRESETS: [ThemeMode; 14] = [
+    .Terminal, .GruvboxMaterial, .CatppuccinMocha, .TokyoNight, .KanagawaWave,
+    .RosePine, .Nord, .EverforestDark, .OneDarkPro, .Dracula,
+    .SolarizedDark, .Dark, .Light, .HighContrast,
 ]
 
 /// Stable order shared by the editor, config codec and palette resolver.

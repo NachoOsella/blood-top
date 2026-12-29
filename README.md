@@ -4,9 +4,9 @@ A Linux system monitor written in [Blood](https://github.com/anomalyco/blood) 0.
 
 ## Features
 
-- **Processes (`1`)** keeps the selected PID or app group in view across refreshes. Press `g` (or click **Group**) to roll multi-process apps like browsers into one row with summed CPU %, memory, and threads — expand/collapse inline with `Enter`, `→`/`←`, or click. Click a five-row summary card to open its chart, click a header to sort, or use `/` to filter by name, PID, user or command. A command/group preview follows the selected row. The summary hides below 22 rows. At 80×24 the table shows name, status, CPU, memory and PID.
-- **Performance (`2`)** shows CPU, memory, disk, network and GPU history. The category sidebar becomes a row of buttons below 90 columns. Framed charts use Braille dots, quadrant blocks or ASCII according to terminal capabilities.
-- **System (`3`)** shows hardware and OS details, per-core load, memory, swap, temperature bars, device and interface rates, and the monitor’s own sampling and rendering times.
+- **Processes (`1`)** keeps the selected PID or app group in view across refreshes. Press `g` (or click **Group**) to roll multi-process apps like browsers into one row with summed CPU %, memory, and threads — expand/collapse inline with `Enter`, `→`/`←`, or click. Micro-bars show CPU use from 112 columns and memory from 140. Click a summary card to open its chart, click a header to sort, or use `/` to filter by name, PID, user or command. A command/group preview follows the selected row. A GPU card joins the summary from 108 columns when telemetry is available. The summary hides below 22 rows. At 80×24 the table shows name, status, CPU, memory and PID.
+- **Performance (`2`)** shows CPU, memory, disk, network and GPU history. The category sidebar becomes a row of buttons below 90 columns. Charts are solid eighth-block areas with gridlines, or ASCII where the terminal needs it. Disk and network mirror the two directions around a shared zero line. The GPU page shows clock, temperature, power state, driver, power and VRAM or shared memory.
+- **System (`3`)** shows CPU, GPU and OS details, per-core load, a stacked memory bar, swap, temperature bars, device and interface rates, and the monitor’s own sampling and rendering times.
 - **Help (`4` or `?`)** lists keyboard and mouse actions.
 
 Process states have symbols and plain-English labels. The inspector shows the sanitized command and metadata. End Task and Force Kill require confirmation. Pause and resume take effect immediately. External strings such as process and device names are displayed through `v.text_untrusted`.
@@ -50,12 +50,6 @@ blood build btop.main -o ./blood-top --opt 3 --lto thin
 ./blood-top
 ```
 
-If your terminal supports Braille/octant glyphs and doesn't answer `XTVERSION`, force them with:
-
-```sh
-BLOOD_TERM_GLYPHS=octant ./blood-top
-```
-
 ### CLI Options
 
 | Flag | Description |
@@ -73,9 +67,24 @@ BLOOD_TERM_GLYPHS=octant ./blood-top
 
 ## Colors and presets
 
-Press `T` to cycle through **Terminal → Dark → Light → High Contrast → Nord → Catppuccin → Gruvbox → Rose Pine**. Terminal uses ANSI accents and a reverse-video selection with a `▸` marker. The UI also supports 256-color, 16-color and monochrome terminals.
+Press `T` to cycle through the 14 presets below. Terminal is the default and uses ANSI accents and a reverse-video selection with a `▸` marker. The UI also supports 256-color, 16-color and monochrome terminals.
 
-The corresponding CLI and file names are `terminal`, `dark`, `light`, `hc`, `nord`, `catppuccin`, `gruvbox` and `rose-pine`. Aliases include `auto` for Terminal, `high-contrast` for High Contrast and `rosepine` for Rose Pine.
+| Preset | `--theme` and file name | Aliases |
+| --- | --- | --- |
+| Terminal | `terminal` | `auto` |
+| Gruvbox Material (Dark Hard) | `gruvbox-material` | `gruvbox-material-dark-hard`, `gruvbox` |
+| Catppuccin Mocha | `catppuccin-mocha` | `catppuccin` |
+| Tokyo Night | `tokyo-night` | `tokyonight` |
+| Kanagawa Wave | `kanagawa-wave` | `kanagawa` |
+| Rose Pine | `rose-pine` | `rosepine` |
+| Nord | `nord` | |
+| Everforest Dark (Hard) | `everforest-dark-hard` | `everforest` |
+| One Dark Pro | `one-dark` | `onedark` |
+| Dracula | `dracula` | |
+| Solarized Dark | `solarized-dark` | `solarized` |
+| Dark | `dark` | |
+| Light | `light` | |
+| High Contrast | `hc` | `high-contrast` |
 
 ```sh
 ./blood-top --theme nord --accent '#ff6b6b'
@@ -85,7 +94,7 @@ The corresponding CLI and file names are `terminal`, `dark`, `light`, `hc`, `nor
 
 ### Edit colors interactively
 
-Press **`C`** or click **[Colors]**. Changes preview immediately. Switching presets keeps your overrides. Closing the dialog keeps changes for this session. Only **Save** writes the active preset and overrides to disk, including any CLI values currently in use.
+Press **`C`** or click **[C Colors]**. Changes preview immediately. Switching presets keeps your overrides. Closing the dialog keeps changes for this session. Only **Save** writes the active preset and overrides to disk, including any CLI values currently in use.
 
 | Action | Keyboard | Mouse |
 | --- | --- | --- |
@@ -129,8 +138,8 @@ Omit a slot to follow the preset. Use `default` to request the terminal’s nati
 | Global | `1`–`4` / `Tab` / `Shift+Tab` | Switch tabs (`Processes`, `Performance`, `System`, `Help`) |
 | Global | `Space` / `F5` | Pause updates / refresh immediately |
 | Global | `+` or `=` / `-` | Faster / slower refresh (`250`, `500`, `1000`, `2000`, `5000` ms) |
-| Global | `T` | Cycle the eight presets |
-| Global | `C` / click [Colors] | Open the live color editor |
+| Global | `T` | Cycle the 14 presets |
+| Global | `C` / click [C Colors] | Open the live color editor |
 | Global | `?` | Open Help or return to Processes |
 | Global | `q` / `Ctrl+C` | Quit cleanly (restores terminal state) |
 | Processes | `/` | Focus live search. `Enter` keeps the filter and `Esc` clears it |
@@ -168,7 +177,7 @@ src/
 │   ├── colors.blood        # Live editing and keyboard navigation
 │   ├── reducer.blood
 │   └── app_tests.blood
-└── ui/                    # 8 presets, Braille charts, Task Manager views
+└── ui/                    # 14 presets, solid block charts, Task Manager views
     ├── colors.blood        # Appearance dialog
     ├── theme.blood
     ├── charts.blood

@@ -280,24 +280,15 @@ priv fn ui_test_cat(i: u64) -> btop.model.PerfCategory {
     }
 }
 
-priv fn ui_test_count_braille_in(g: terminal.Grid, area: ui.tokens.Area) -> u64 {
-    let count = 0u64;
-    let rows = area.h.to_u64();
-    let cols = area.w.to_u64();
-    for ry in 0..rows {
-        let s = ""
-        for cx in 0..cols {
-            s.push(terminal.cell_text(g, area.x.to_u64() + cx, area.y.to_u64() + ry))
-        }
-        let bs: [u8] = s;
-        let i = 0u64;
-        let n = bs.len();
-        while i + 2u64 < n {
-            if bs[i] == 0xE2u8 && bs[i + 1u64] >= 0xA0u8 && bs[i + 1u64] <= 0xA3u8 && bs[i + 2u64] >= 0x80u8 && bs[i + 2u64] <= 0xBFu8 {
-                count += 1u64
-                i += 3u64
-            } else {
-                i += 1u64
+/// Counts solid chart glyphs (U+2581..U+2588 and U+2589..U+258F) in `area`, and rejects Braille.
+priv fn ui_test_count_solid_in(g: terminal.Grid, area: ui.tokens.Area) -> u64 {
+    let count = 0
+    for y in area.y.to_u64()..area.bottom() {
+        for x in area.x.to_u64()..area.right() {
+            for c in terminal.cell_text(g, x, y).chars() {
+                let code = c
+                assert code < 0x2800 || code > 0x28FF
+                if code >= 0x2581 && code <= 0x258F { count += 1 }
             }
         }
     }
@@ -315,7 +306,8 @@ priv fn ui_test_row_range(g: terminal.Grid, row: u64, x: u64, w: u64) -> str {
 test "ui_theme_accessibility_and_depth_fallbacks" {
     assert theme_label(.Dark) == "Dark";
     assert theme_label(.Light) == "Light";
-    assert theme_label(.HighContrast) == "HC";
+    assert theme_label(.HighContrast) == "High Contrast";
+    assert theme_label(.GruvboxMaterial) == "Gruvbox Material";
 
     let dark = build_theme(.Dark, terminal.ColorDepth.Truecolor);
     let light = build_theme(.Light, terminal.ColorDepth.Truecolor);
@@ -334,8 +326,8 @@ test "ui_theme_accessibility_and_depth_fallbacks" {
     assert usage_color(900u16, pal_dark) == pal_dark.danger;
 
     let pal_c256 = palette_for(.Dark, terminal.ColorDepth.C256);
-    assert pal_c256.accent == tui.Color.palette(81u8);
-    assert pal_c256.base == tui.Color.palette(235u8);
+    assert pal_c256.accent == depth_color(pal_dark.accent, .C256) && pal_c256.accent.to_term() is .Palette(_)
+    assert pal_c256.base == depth_color(pal_dark.base, .C256) && pal_c256.base.to_term() is .Palette(_)
 
     let pal_c16 = palette_for(.Dark, terminal.ColorDepth.C16);
     assert pal_c16.accent == tui.Color.ansi(6u8);
@@ -455,12 +447,13 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
 
     // Virtualization only emits the visible slice.
     let st_scrolled = ui_test_state(.Processes, .Cpu);
-    st_scrolled.table.select(40u64, 52u64, 14u64);
+    st_scrolled.table.select(40u64, 52u64, 10u64);
     let app_scrolled = ui_render_app(st_scrolled, 80u16, 24u16);
     assert_frame_clean(app_scrolled);
-    assert app_scrolled.contains("worker-25");
+    assert app_scrolled.contains("worker-29");
     assert app_scrolled.contains("worker-38");
     assert !app_scrolled.contains("worker-39");
+    assert !app_scrolled.contains("worker-28");
     assert !app_scrolled.contains("firefox");
 
     // Tree prefixes appear when tree mode is enabled.
@@ -513,7 +506,7 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
         },
         .None => assert false,
     }
-    let chip_id = tui.Id.root().child("app_root").child("content").child("proc_root").child("filter_bar").child("chip_tree");
+    let chip_id = tui.Id.root().child("app_root").child("content").child("proc_root").child("filter_bar").child("chips").child("chip_tree");
     match app_click.rt.node_rect(chip_id) {
         .Some(r) => {
             match app_click.click(r.x, r.y) {
@@ -643,7 +636,7 @@ test "ui_theme_modes_draw_cleanly_and_mono_fallback" {
         st.theme_mode = mode;
         let app = ui_render_app(st, 80u16, 24u16);
         assert_frame_clean(app);
-        assert app.contains("[Colors]");
+        assert app.contains("[C Colors]");
         assert app.contains("Showing 52 / 52");
     }
 
@@ -729,11 +722,11 @@ test "ui_ansi_sanitization_all_untrusted_paths" {
     assert !app_confirm.contains("[31m");
 }
 
-test "ui_braille_canvas_painting_bounds_and_peak_labels" {
+test "ui_solid_canvas_painting_bounds_and_axis_labels" {
     let depth = terminal.ColorDepth.Truecolor;
     let mode = btop.model.ThemeMode.Dark;
 
-    // Summary sparklines paint Braille inside each card canvas.
+    // Summary sparklines paint solid eighth blocks across each card canvas.
     let st_proc = ui_test_state(.Processes, .Cpu);
     let th_proc = build_theme(mode, depth);
     let v_proc = tui.View.new<btop.model.Msg>(256u64, 80u16, 24u16, th_proc);
@@ -746,23 +739,23 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
     paint_chart_canvases(v_proc.decl, l_proc, st_proc, mode, depth, mut g_proc);
     assert tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_CPU_SPARK) is .Some(_);
     match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_CPU_SPARK) {
-        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .Some(a) => assert ui_test_count_solid_in(g_proc, a) >= a.w.to_u64(),
         .None => assert false,
     }
     match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_MEM_SPARK) {
-        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .Some(a) => assert ui_test_count_solid_in(g_proc, a) >= a.w.to_u64(),
         .None => assert false,
     }
     match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_DISK_SPARK) {
-        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .Some(a) => assert ui_test_count_solid_in(g_proc, a) >= a.w.to_u64(),
         .None => assert false,
     }
     match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_NET_SPARK) {
-        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .Some(a) => assert ui_test_count_solid_in(g_proc, a) >= a.w.to_u64(),
         .None => assert false,
     }
 
-    // Performance main chart paints Braille and peak labels for every category.
+    // The main chart paints solid blocks and axis labels for every category.
     for ci in 0..5u64 {
         let cat = ui_test_cat(ci);
         let st = ui_test_state(.Performance, cat);
@@ -777,7 +770,7 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
         paint_chart_canvases(v.decl, l, st, mode, depth, mut g);
         match tui.canvas_area_by_tag(v.decl, l, btop.model.CANVAS_PERF_MAIN) {
             .Some(a) => {
-                assert ui_test_count_braille_in(g, a) > 0u64;
+                assert ui_test_count_solid_in(g, a) > 0u64;
                 let top = ui_test_row_range(g, a.y.to_u64(), a.x.to_u64(), a.w.to_u64());
                 match cat {
                     .Cpu | .Memory | .Gpu => assert top.contains("100%"),
@@ -790,7 +783,7 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
                 let mid = ui_test_row_range(g, a.y.to_u64() + a.h.to_u64() / 2u64, a.x.to_u64(), a.w.to_u64());
                 match cat {
                     .Cpu | .Memory | .Gpu => assert mid.contains("50%"),
-                    .Disk | .Network => assert mid.contains("/s"),
+                    .Disk | .Network => assert mid.contains("0 B/s"),
                 }
             },
             .None => assert false,
@@ -813,14 +806,14 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
     paint_chart_canvases(v_idle.decl, l_idle, st_idle, mode, depth, mut g_idle);
     match tui.canvas_area_by_tag(v_idle.decl, l_idle, btop.model.CANVAS_PERF_MAIN) {
         .Some(a) => {
-            assert ui_test_count_braille_in(g_idle, a) > 0u64;
+            assert ui_test_count_solid_in(g_idle, a) > 0u64;
             let top = ui_test_row_range(g_idle, a.y.to_u64(), a.x.to_u64(), a.w.to_u64());
             assert top.contains("1.0 KB/s");
         },
         .None => assert false,
     }
 
-    // Tiny 1x1 canvas is skipped safely and contributes no Braille.
+    // Tiny 1x1 canvas is skipped safely and stays inside its bounds.
     let st_tiny = ui_test_state(.Performance, .Cpu);
     let th_tiny = build_theme(mode, depth);
     let v_tiny = tui.View.new<btop.model.Msg>(64u64, 10u16, 4u16, th_tiny);
@@ -834,7 +827,7 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
     tui.engine.paint_base(v_tiny.decl, l_tiny, th_tiny, mut g_tiny);
     paint_chart_canvases(v_tiny.decl, l_tiny, st_tiny, mode, depth, mut g_tiny);
     match tui.canvas_area_by_tag(v_tiny.decl, l_tiny, btop.model.CANVAS_CPU_SPARK) {
-        .Some(a) => assert ui_test_count_braille_in(g_tiny, a) == 0u64,
+        .Some(a) => assert ui_test_count_solid_in(g_tiny, a) <= 1,
         .None => (),
     }
 }
@@ -916,46 +909,210 @@ priv fn audit_appearance(st: btop.model.AppState, cols: u16, rows: u16, mono: bo
         assert app.contains("GPU Chart") && app.contains("Selection FG")
     }
     if st.modal is .None && st.tab == .Processes {
-        assert app.contains("CMD  firefox --profile /tmp/profile")
-        assert app.contains("▸ firefox")
-        let style = terminal.cell_style(app.rt.grid, 3, 8)
-        if mono || st.theme_mode == .Terminal && st.colors.slots[9].is_none() {
-            assert style.attr.bits & ui.tokens.ATTR_REVERSE != 0
+        assert app.contains("CMD  firefox --profile /tmp/profile") || app.contains("GROUP")
+        assert_continuous_selection(app, mono || theme_for(st.theme_mode, depth, st.colors).selected.is_default())
+    }
+}
+
+/// The selected row must keep one background and one reverse attribute over its whole width,
+/// separators and bars included.
+priv fn assert_continuous_selection(app: tui.TestApp<btop.model.Msg>, reversed: bool) {
+    let body = tui.Id.root().child("app_root").child("content").child("proc_root").child("proc_body")
+    let row = tui.Id.index(body, 0)
+    let proc = app.rt.node_rect(row.child("tr"))
+    let .Some(r) = if proc.is_some() { proc } else { app.rt.node_rect(row.child("tg")) } else {
+        assert false
+        return
+    }
+    let y = r.y.to_u64()
+    let first = terminal.cell_style(app.rt.grid, r.x.to_u64(), y)
+    assert (first.attr.bits & ui.tokens.ATTR_REVERSE != 0) == reversed
+    for x in r.x.to_u64()..r.x.to_u64() + r.w.to_u64() {
+        let cell = terminal.cell_style(app.rt.grid, x, y)
+        assert cell.bg == first.bg && cell.fg == first.fg
+        assert cell.attr.bits == first.attr.bits
+    }
+    // It reaches the panel border on both sides.
+    let panel = app.rt.node_rect(tui.Id.root().child("app_root").child("content").child("proc_root"))
+    assert panel is .Some(p) && p.w == r.w + 2
+}
+
+priv fn audit_everywhere(mode: btop.model.ThemeMode, custom: bool, mono: bool) {
+    for size in 0..3 {
+        let (cols, rows) = ui_test_dims(size)
+        let st = ui_test_state(.Processes, .Cpu)
+        st.theme_mode = mode
+        if custom {
+            st.colors = btop.app.parse_config("accent = #ff6b6b\nselection_bg = blue\nselection_fg = white\nchart_mem = palette:208").colors
+        }
+        for tab in 0..4 {
+            st.tab = ui_test_tab(tab)
+            if st.tab == .Performance {
+                for cat in 0..5 {
+                    st.perf_cat = ui_test_cat(cat)
+                    audit_appearance(st, cols, rows, mono)
+                }
+            } else {
+                audit_appearance(st, cols, rows, mono)
+            }
+        }
+        st.tab = .Processes
+        st.modal = .Inspect(1234)
+        audit_appearance(st, cols, rows, mono)
+        st.modal = .ConfirmSignal { pid: 1234, sig: 9, force: true }
+        audit_appearance(st, cols, rows, mono)
+        st.modal = .Colors
+        audit_appearance(st, cols, rows, mono)
+        let _ = btop.app.update_msg(mut st, .EditColor(10))
+        audit_appearance(st, cols, rows, mono)
+
+        let tree = ui_test_state(.Processes, .Cpu)
+        tree.theme_mode = mode
+        tree.tree_mode = true
+        audit_appearance(tree, cols, rows, mono)
+        let grouped = ui_test_state(.Processes, .Cpu)
+        grouped.theme_mode = mode
+        for i in 0..3 {
+            grouped.snapshot.procs[i + 2].name = "firefox"
+            grouped.snapshot.procs[i + 2].cmdline = "firefox --child"
+            grouped.snapshot.procs[i + 2].cpu_permille = 900
+        }
+        let _ = btop.app.update_msg(mut grouped, .ToggleGroup)
+        let _ = btop.app.update_msg(mut grouped, .SelectGroup(0))
+        audit_appearance(grouped, cols, rows, mono)
+        if btop.app.selected_visible_row(grouped) is .Some(.Group { group_index }) {
+            let _ = btop.app.update_msg(mut grouped, .ToggleGroupExpand(group_index))
+            audit_appearance(grouped, cols, rows, mono)
+            let _ = btop.app.update_msg(mut grouped, .RequestEndGroup(group_index))
+            assert grouped.modal is .ConfirmGroupSignal { .. }
+            audit_appearance(grouped, cols, rows, mono)
+        } else {
+            assert false
         }
     }
 }
 
-test "audit tabs, every performance category and dialogs across sizes and appearances" {
-    for appearance in 0..4 {
-        for size in 0..3 {
-            let (cols, rows) = ui_test_dims(size)
+test "audit every screen: terminal" { audit_everywhere(.Terminal, false, false) }
+
+test "audit every screen: terminal with custom colors" { audit_everywhere(.Terminal, true, false) }
+
+test "audit every screen: gruvbox material" { audit_everywhere(.GruvboxMaterial, false, false) }
+
+test "audit every screen: gruvbox material with custom colors" { audit_everywhere(.GruvboxMaterial, true, false) }
+
+test "audit every screen: light" { audit_everywhere(.Light, false, false) }
+
+test "audit every screen: high contrast" { audit_everywhere(.HighContrast, false, false) }
+
+test "audit every screen: mono" { audit_everywhere(.Terminal, true, true) }
+
+test "every preset renders cleanly on each tab" {
+    for mode in btop.model.PRESETS {
+        let st = ui_test_state(.Processes, .Cpu)
+        st.theme_mode = mode
+        for tab in 0..4 {
+            st.tab = ui_test_tab(tab)
+            audit_appearance(st, 120, 36, false)
+        }
+        st.modal = .Colors
+        audit_appearance(st, 80, 24, false)
+    }
+}
+
+/// Relative contrast of two RGB colors. Named and default colors have no fixed value.
+priv fn test_contrast(a: tui.Color, b: tui.Color) -> f32 {
+    let .Rgb { r, g, b: bl } = a.to_term() else { return 21.0 }
+    let .Rgb { r: r2, g: g2, b: b2 } = b.to_term() else { return 21.0 }
+    ui.tokens.contrast_ratio(r.to_u32() << 16 | g.to_u32() << 8 | bl.to_u32(), r2.to_u32() << 16 | g2.to_u32() << 8 | b2.to_u32())
+}
+
+test "preset contrast meets WCAG AA for text and high contrast meets AAA" {
+    for mode in btop.model.PRESETS {
+        let p = palette_for(mode, .Truecolor)
+        let text: f32 = if mode == .HighContrast { 7.0 } else { 4.5 }
+        for bg in [p.base, p.raised, p.overlay] {
+            assert test_contrast(p.text, bg) >= text
+            assert test_contrast(p.title, bg) >= text
+            assert test_contrast(p.quiet, bg) >= text
+        }
+        assert test_contrast(p.selection_fg, p.selected) >= text
+        for c in [p.accent, p.ok, p.warn, p.danger, p.chart_cpu, p.chart_mem, p.chart_disk_r, p.chart_disk_w, p.chart_net_rx, p.chart_net_tx, p.chart_gpu] {
+            assert test_contrast(c, p.base) >= 3.0
+        }
+        if mode == .HighContrast { assert p.quiet_attr == 0 }
+    }
+    let gruvbox = palette_for(.GruvboxMaterial, .Truecolor)
+    assert gruvbox.base == tui.Color.hex(0x1d2021) && gruvbox.accent == tui.Color.hex(0xd8a657)
+    assert gruvbox.text == tui.Color.hex(0xd4be98) && gruvbox.border == tui.Color.hex(0x504945)
+}
+
+priv fn integrated_gpu() -> btop.model.GpuSnapshot {
+    btop.model.GpuSnapshot {
+        available: true, name: "Intel \u{1b}[31mArc", driver: "xe", busy_permille: 420, freq_mhz: 400, max_freq_mhz: 2050,
+        temp_mc: 50_000, idle_state: "Active (C0)",
+    }
+}
+
+test "GPU card, sidebar and detail cover discrete, integrated and missing hardware" {
+    let gpu_card = tui.Id.root().child("app_root").child("summary_strip").child("sum_gpu")
+    for size in 0..3 {
+        let (cols, rows) = ui_test_dims(size)
+        for integrated in [false, true] {
             let st = ui_test_state(.Processes, .Cpu)
-            st.theme_mode = if appearance == 2 { .HighContrast } else { .Terminal }
-            if appearance == 1 || appearance == 3 {
-                st.colors = btop.app.parse_config("accent = #ff6b6b\nselection_bg = blue\nselection_fg = white\nchart_mem = palette:208").colors
-            }
-            for tab in 0..4 {
-                st.tab = ui_test_tab(tab)
-                if st.tab == .Performance {
-                    for cat in 0..5 {
-                        st.perf_cat = ui_test_cat(cat)
-                        audit_appearance(st, cols, rows, appearance == 3)
-                    }
-                } else {
-                    audit_appearance(st, cols, rows, appearance == 3)
+            if integrated { st.snapshot.gpu = integrated_gpu() }
+            let app = ui_render_app(st, cols, rows)
+            assert_frame_clean(app)
+            let card = app.rt.node_rect(gpu_card)
+            assert card.is_some() == (cols >= 108)
+            if card is .Some(r) {
+                assert app.contains(if integrated { "400 MHz · 50°C" } else { "2.0/8.0 GB · 55°C" })
+                let .Some(ix) = app.click(r.x + 1, r.y + 1) else {
+                    assert false
+                    return
                 }
+                let .Some(msg) = app.rt.msg_at(ix) else {
+                    assert false
+                    return
+                }
+                assert msg == btop.model.Msg.SelectPerf(.Gpu)
+                let _ = btop.app.update_msg(mut st, msg)
+                assert st.tab == .Performance && st.perf_cat == .Gpu
             }
-            st.tab = .Processes
-            st.modal = .Inspect(1234)
-            audit_appearance(st, cols, rows, appearance == 3)
-            st.modal = .ConfirmSignal { pid: 1234, sig: 9, force: true }
-            audit_appearance(st, cols, rows, appearance == 3)
-            st.modal = .Colors
-            audit_appearance(st, cols, rows, appearance == 3)
-            let _ = btop.app.update_msg(mut st, .EditColor(10))
-            audit_appearance(st, cols, rows, appearance == 3)
+            st.tab = .Performance
+            st.perf_cat = .Gpu
+            let detail = ui_render_app(st, cols, rows)
+            assert_frame_clean(detail)
+            for label in ["Utilization", "Clock", "Temperature", "State", "Driver", "Power"] { assert detail.contains(label) }
+            if integrated {
+                assert detail.contains("Clock Frequency") && detail.contains("400 / 2050 MHz")
+                assert detail.contains("Unified / Shared System Memory") && detail.contains("Active (C0)")
+                assert detail.contains("Intel Arc") && !detail.contains("[31m")
+            } else {
+                assert detail.contains("VRAM Usage") && detail.contains("25.0%")
+            }
+            st.tab = .System
+            let sys = ui_render_app(st, cols, rows)
+            assert_frame_clean(sys)
+            assert sys.contains(if integrated { "Intel Arc" } else { "Test GPU" })
+            assert sys.contains(if integrated { "42.0% · 400 MHz · 50°C" } else { "27.5% · 2.0/8.0 GB · 55°C" })
+        }
+        let none = ui_test_state(.Processes, .Cpu)
+        none.snapshot.gpu = btop.model.GpuSnapshot {}
+        for tab in 0..3 {
+            none.tab = ui_test_tab(tab)
+            none.perf_cat = .Gpu
+            let app = ui_render_app(none, cols, rows)
+            assert_frame_clean(app)
+            assert app.rt.node_rect(gpu_card).is_none()
         }
     }
+}
+
+test "bars never overflow, and any use shows at least one eighth" {
+    assert bar_text(0, 6) == "      "
+    assert bar_text(1, 6) == "▏     "
+    assert bar_text(500, 6) == "███   "
+    assert bar_text(1000, 6) == "██████" && bar_text(65535, 6) == "██████"
 }
 
 priv fn click_color(mut st: btop.model.AppState, id: tui.Id) {
@@ -981,7 +1138,9 @@ test "appearance mouse targets navigate presets, slots, swatches, input and acti
     click_color(mut st, root.child("topbar").child("topbar_pills").child("theme_pill"))
     assert st.modal is .Colors
     let dialog = root.child("colors")
-    click_color(mut st, tui.Id.index(dialog, 4).child("preset"))
+    click_color(mut st, tui.Id.index(dialog, 1).child("preset"))
+    assert st.theme_mode == .GruvboxMaterial
+    click_color(mut st, tui.Id.index(dialog, 6).child("preset"))
     assert st.theme_mode == .Nord
     let slot = tui.Id.index(dialog, 12).child("slot")
     click_color(mut st, slot)
@@ -1006,7 +1165,7 @@ test "retained input focus, modal paste preview and save feedback at 80x24" {
     assert !app.rt.grid.cursor_visible
     let _ = btop.app.update_msg(mut st, .FocusSearch)
     let _ = app.draw() { v => draw(st, mut v) }
-    assert app.rt.grid.cursor_visible && app.rt.grid.cursor_row == 6
+    assert app.rt.grid.cursor_visible && app.rt.grid.cursor_row == 7
     let _ = btop.app.update_msg(mut st, .OpenColors)
     let _ = btop.app.update_msg(mut st, .EditColor(1))
     let paste = terminal.Event.Paste { span: std.bytes.Span { off: 0, len: 7 } }
@@ -1032,7 +1191,7 @@ test "wide charts keep the newest sample right aligned and handle large byte rat
     for i in 1..120 { ring.push(i) }
     assert chart_sample_index(ring, 300, 0) == .Some(0)
     assert chart_sample_index(ring, 300, 299) == .Some(119)
-    assert chart_y(std.u64.MAX - 1, std.u64.MAX, 64) <= 1
+    assert chart_level(std.u64.MAX - 1, std.u64.MAX, 64) == 64 && chart_level(0, 1000, 64) == 1
 }
 
 test "grouped process view renders aggregated totals, expanded rows, and group confirm modal" {

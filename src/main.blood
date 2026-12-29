@@ -19,8 +19,10 @@ priv fn help_text() -> str {
 
     Options:
       -i, --interval MS       Refresh interval in milliseconds (250..5000, default 1000)
-          --theme MODE        Preset (default terminal) · dark, light, hc, nord,
-                              catppuccin, gruvbox, rose-pine
+          --theme MODE        Preset (default terminal) · gruvbox-material,
+                              catppuccin, tokyo-night, kanagawa, rose-pine,
+                              nord, everforest, one-dark, dracula,
+                              solarized-dark, dark, light, hc
           --accent COLOR      Override accent (default, cyan, ansi:6, palette:208, #RRGGBB)
           --config PATH       Read and save appearance here (XDG config directory
                               or ~/.config/blood-top/theme.conf by default)

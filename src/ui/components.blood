@@ -89,61 +89,84 @@ priv fn ui_total_procs(st: btop.model.AppState) -> u64 {
     if total > loaded { total } else { loaded }
 }
 
-priv fn ui_tab_label(tab: btop.model.Tab) -> str {
-    match tab {
-        .Processes => "[1] Processes"
-        .Performance => "[2] Performance"
-        .System => "[3] System"
-        .Help => "[4] Help"
-    }
+/// Whether empty meter space can be a flat color. ANSI gray is too loud for that, so native
+/// palettes use the light shade glyph instead.
+priv fn solid_track(pal: Palette) -> bool {
+    pal.track.to_term() is .Rgb { .. } | .Palette(_)
 }
 
-priv fn ui_tab_box(mut v: tui.View<btop.model.Msg>, key: str, tab: btop.model.Tab, active: btop.model.Tab, pal: Palette) {
-    let is_active = active == tab;
-    let label = if v.width() < 92 && tab == .Processes { "[1] Procs" }
-        else if v.width() < 92 && tab == .Performance { "[2] Perf" }
-        else { ui_tab_label(tab) }
-    let fg = if is_active { pal.accent } else { pal.quiet };
-    v.box_keyed(key, width: .Hug, height: .fixed(1), background: pal.sunken) { v =>
-        v.on_click(btop.model.Msg.SelectTab(tab))
-        v.text(label, height: .fixed(1), foreground: fg, background: pal.sunken, bold: is_active, reverse: is_active)
+/// One-row meter with eighth-cell precision and a visible track.
+priv fn ui_meter(mut v: tui.View<btop.model.Msg>, width: tui.Sizing, permille: u16, color: tui.Color, pal: Palette) {
+    let bg = if solid_track(pal) { pal.track } else { tui.Color.default() }
+    v.progress(width: width, permille: permille, foreground: color, track_color: pal.track, background: bg)
+}
+
+/// Truncates or pads `s` to exactly `w` cells, so a styled cell paints its whole width.
+/// A bar of exactly `w` cells drawn as text, so it inherits the row's style and leaves no track.
+priv fn bar_text(permille: u16, w: u64) -> str {
+    let eighths: [str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+    let pm = std.num.min<u64>(permille.to_u64(), 1000)
+    let units = if pm == 0 { 0 } else { std.num.max<u64>(1, (pm * w * 8 + 500) / 1000) }
+    let out = std.text.repeat("█", units / 8)
+    out.push(eighths[units % 8])
+    out.push(std.text.repeat(" ", ui_sub_sat(w, out.str_width())))
+    out
+}
+
+priv fn pad_cell(s: str, w: u64, align: tui.TextAlign) -> str {
+    let out = ui.tokens.fit(terminal.sanitize(s), w, .Right)
+    let gap = std.text.repeat(" ", ui_sub_sat(w, out.str_width()))
+    if align is .End { return "$gap$out" }
+    out.push(gap)
+    out
+}
+
+/// Clickable pill. Active pills fill with the accent, or reverse it on native backgrounds.
+priv fn ui_pill(mut v: tui.View<btop.model.Msg>, key: str, hot: str, label: str, active: bool, msg: btop.model.Msg, pal: Palette) {
+    let native = pal.base.is_default() || pal.accent.is_default()
+    let filled = active && !native
+    let bg = if filled { pal.accent } else if active { tui.Color.default() } else { pal.raised }
+    let fg = if filled { pal.base } else if active { pal.accent } else { pal.quiet }
+    let base: u16 = if active { ui.tokens.ATTR_BOLD | (if native { ui.tokens.ATTR_REVERSE } else { 0 }) } else { pal.quiet_attr }
+    let key_fg = if active { fg } else { pal.accent }
+    v.box_keyed(key, width: .Hug, height: .fixed(1), background: bg, hover_background: if active { bg } else { pal.selected }) { v =>
+        v.on_click(msg)
+        v.rich(height: .fixed(1), foreground: fg) { v =>
+            v.span(" ", attributes: base)
+            v.span(hot, foreground: key_fg, attributes: if active { base } else { ui.tokens.ATTR_BOLD })
+            v.span("$label ", foreground: fg, attributes: base)
+        }
     }
 }
 
 priv fn ui_draw_top_bar(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, cols: u64) {
-    let tab_gap: u8 = if cols >= 110 { 3 } else { 1 }
-    let show_host = cols >= 120;
-
-    v.row_keyed("topbar", width: .Fill, height: .fixed(1), gap: 1, background: pal.sunken, padding: .x(1)) { v =>
-        v.row_keyed("topbar_left", width: .Fill, height: .fixed(1), gap: 1, background: pal.sunken) { v =>
-            v.text("blood-top", height: .fixed(1), foreground: pal.title, background: pal.sunken, bold: true)
-            if show_host {
-                v.text_untrusted(st.snapshot.hostname, width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.sunken, cut: .Right)
-                let up = btop.util.fmt_duration(st.snapshot.uptime_secs);
-                v.text("up ${up}", height: .fixed(1), foreground: pal.quiet, background: pal.sunken)
+    let short = cols < 100
+    v.row_keyed("topbar", width: .Fill, height: .fixed(1), gap: if short { 1 } else { 3 }, background: pal.sunken, padding: .x(1)) { v =>
+        v.row_keyed("topbar_left", width: .Fill, height: .fixed(1), gap: 2, clip: true) { v =>
+            v.text("blood-top", foreground: pal.accent, bold: true)
+            if cols >= 120 {
+                let up = btop.util.fmt_duration(st.snapshot.uptime_secs)
+                v.text_untrusted("${st.snapshot.hostname} · up $up", width: .Fill, foreground: pal.quiet, attributes: pal.quiet_attr)
             }
         }
-        v.row_keyed("topbar_tabs", width: .Hug, height: .fixed(1), gap: tab_gap, background: pal.sunken) { v =>
-            ui_tab_box(mut v, "tab_procs", btop.model.Tab.Processes, st.tab, pal)
-            ui_tab_box(mut v, "tab_perf", btop.model.Tab.Performance, st.tab, pal)
-            ui_tab_box(mut v, "tab_sys", btop.model.Tab.System, st.tab, pal)
-            ui_tab_box(mut v, "tab_help", btop.model.Tab.Help, st.tab, pal)
+        v.row_keyed("topbar_tabs", width: .Hug, height: .fixed(1), gap: 1) { v =>
+            ui_pill(mut v, "tab_procs", "1", if short { " Procs" } else { " Processes" }, st.tab == .Processes, .SelectTab(.Processes), pal)
+            ui_pill(mut v, "tab_perf", "2", if short { " Perf" } else { " Performance" }, st.tab == .Performance, .SelectTab(.Performance), pal)
+            ui_pill(mut v, "tab_sys", "3", " System", st.tab == .System, .SelectTab(.System), pal)
+            ui_pill(mut v, "tab_help", "4", " Help", st.tab == .Help, .SelectTab(.Help), pal)
         }
-        v.row_keyed("topbar_pills", width: .Hug, height: .fixed(1), gap: 1, background: pal.sunken) { v =>
+        v.row_keyed("topbar_pills", width: .Hug, height: .fixed(1), gap: if cols >= 100 { 2 } else { 1 }) { v =>
             if st.paused {
-                v.text("⏸ PAUSED", height: .fixed(1), foreground: pal.warn, background: pal.sunken, bold: true)
+                v.text("❚❚ PAUSED", foreground: pal.warn, bold: true)
             } else {
-                let interval = fmt_interval_ms(st.refresh_ms);
-                v.text("● $interval", height: .fixed(1), foreground: pal.ok, background: pal.sunken)
+                v.text("● ${fmt_interval_ms(st.refresh_ms)}", foreground: pal.ok)
             }
-            let lat = fmt_latency_us(st.snapshot.sample_us);
-            if cols >= 80 {
-                v.text(lat, height: .fixed(1), foreground: pal.quiet, background: pal.sunken, dim: pal.quiet.is_default())
+            if !short || !st.paused {
+                v.text(fmt_latency_us(st.snapshot.sample_us), foreground: pal.quiet, attributes: pal.quiet_attr)
             }
-            let label = if cols >= 135 { "[C Colors · ${theme_label(st.theme_mode)}]" } else { "[Colors]" }
-            v.box_keyed("theme_pill", width: .Hug, height: .fixed(1), background: pal.raised) { v =>
+            v.box_keyed("theme_pill", width: .Hug, height: .fixed(1)) { v =>
                 v.on_click(btop.model.Msg.OpenColors)
-                v.text(label, height: .fixed(1), foreground: pal.accent, background: pal.raised, bold: true)
+                v.text(if cols >= 150 { "[C Colors · ${theme_label(st.theme_mode)}]" } else { "[C Colors]" }, foreground: pal.accent, bold: true)
             }
         }
     }
@@ -164,41 +187,77 @@ priv fn rate_pair(a: u64, b: u64, first: str, second: str, width: u64) -> str {
     "$first ${fmt_rate_short(a)} · $second ${fmt_rate_short(b)}"
 }
 
+/// Card height: title, one or two chart rows, subtitle and frame. Zero hides the strip.
+priv fn summary_height(rows: u64) -> u64 {
+    if rows < 22 { 0 } else if rows < 30 { 5 } else { 6 }
+}
+
+/// Side margin shared by every panel on wide terminals.
+priv fn page_margin(cols: u64) -> u8 {
+    if cols >= 100 { 1 } else { 0 }
+}
+
+priv fn gpu_vram_pair(gpu: btop.model.GpuSnapshot) -> str {
+    let used = btop.util.fmt_bytes(gpu.vram_used_bytes)
+    let total = btop.util.fmt_bytes(gpu.vram_total_bytes)
+    if used[used.len() - 2..] == total[total.len() - 2..] {
+        return "${used[..used.len() - 3]}/$total"
+    }
+    "$used/$total"
+}
+
+/// VRAM for discrete GPUs, clock or idle state for integrated ones, plus temperature.
+/// `idle_state` comes from the driver, so callers draw this as untrusted text.
+priv fn gpu_summary(gpu: btop.model.GpuSnapshot) -> str {
+    if !gpu.available { return "No telemetry" }
+    let out = if gpu.vram_total_bytes > 0 { gpu_vram_pair(gpu) }
+        else if gpu.freq_mhz > 0 { "${gpu.freq_mhz} MHz" }
+        else { gpu.idle_state.clone() }
+    if gpu.temp_mc > 0 {
+        if !out.is_empty() { out.push(" · ") }
+        out.push(btop.util.fmt_temp_mc(gpu.temp_mc))
+    }
+    if out.is_empty() { "Active" } else { out }
+}
+
 priv fn ui_summary_card(
     mut v: tui.View<btop.model.Msg>, key: str, pal: Palette, st: btop.model.AppState,
-    cat: btop.model.PerfCategory, color: tui.Color, subtitle: str, canvas_tag: u32,
+    cat: btop.model.PerfCategory, subtitle: str, canvas_tag: u32, pad: u8,
 ) {
-    let value = ui_perf_sidebar_value(st, cat)
-    let title = ui_perf_title(cat)
-    let pad: u8 = if v.width() >= 100 { 1 } else { 0 }
-    v.col_keyed(key, width: .FillWeight(1), height: .Fill, background: pal.raised, border: .Rounded, border_color: pal.border, padding: .x(pad)) { v =>
+    let color = ui_perf_color(cat, pal)
+    let tall = v.height() >= 30
+    v.col_keyed(key, width: .FillWeight(1), height: .Fill, hover_background: pal.raised, border: .Rounded, border_color: pal.border, padding: .x(pad)) { v =>
         v.on_click(btop.model.Msg.SelectPerf(cat))
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
-            v.text(title, width: .Fill, foreground: pal.title, bold: true)
-            v.text(value, foreground: color, bold: true)
+            v.text(ui_perf_title(cat), width: .Fill, foreground: pal.title, bold: true)
+            v.text(ui_perf_sidebar_value(st, cat), foreground: color, bold: true)
         }
-        v.canvas("spark", tag: canvas_tag, width: .Fill, height: .fixed(1), background: pal.raised)
-        v.text(subtitle, width: .Fill, height: .fixed(1), foreground: pal.quiet)
+        v.canvas("spark", tag: canvas_tag, width: .Fill, height: .fixed(if tall { 2 } else { 1 }))
+        v.text_untrusted(subtitle, width: .Fill, height: .fixed(1), foreground: pal.quiet, attributes: pal.quiet_attr)
     }
 }
 
 priv fn ui_draw_summary_strip(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
-    let wide = v.width() >= 100
-    let width = ui_sub_sat(v.width().to_u64(), if wide { 21 } else { 8 }) / 4
+    let cols = v.width().to_u64()
+    let gpu = st.snapshot.gpu.available && cols >= 108
+    let cards: u64 = if gpu { 5 } else { 4 }
+    let margin = page_margin(cols)
+    let outer = ui_sub_sat(cols, margin.to_u64() * (cards + 1)) / cards
+    let pad: u8 = if outer >= 24 { 1 } else { 0 }
+    let width = ui_sub_sat(outer, 2 + pad.to_u64() * 2)
     let cores = st.snapshot.cpu.cores.len()
     let load = btop.util.fmt_load_x100(st.snapshot.cpu.load1_x100)
     let detail = "$cores cores · load $load"
-    let cpu_sub = if detail.str_width() <= width { detail }
-        else if detail.str_width() <= width + 1 { "$cores cores  load $load" }
-        else { "$cores cores · $load" }
+    let cpu_sub = if detail.str_width() <= width { detail } else { "$cores cores · $load" }
     let disk = rate_pair(st.snapshot.disk.total_read_bps, st.snapshot.disk.total_write_bps, "R", "W", width)
     let net = rate_pair(st.snapshot.net.total_rx_bps, st.snapshot.net.total_tx_bps, "↓", "↑", width)
-    let gap: u8 = if wide { 1 } else { 0 }
-    v.row_keyed("summary_strip", width: .Fill, height: .fixed(5), gap: gap, padding: .x(gap)) { v =>
-        ui_summary_card(mut v, "sum_cpu", pal, st, .Cpu, pal.chart_cpu, cpu_sub, btop.model.CANVAS_CPU_SPARK)
-        ui_summary_card(mut v, "sum_mem", pal, st, .Memory, pal.chart_mem, memory_pair(st.snapshot.mem), btop.model.CANVAS_MEM_SPARK)
-        ui_summary_card(mut v, "sum_disk", pal, st, .Disk, pal.chart_disk_r, disk, btop.model.CANVAS_DISK_SPARK)
-        ui_summary_card(mut v, "sum_net", pal, st, .Network, pal.chart_net_rx, net, btop.model.CANVAS_NET_SPARK)
+    let h = summary_height(v.height().to_u64()).to_u16()
+    v.row_keyed("summary_strip", width: .Fill, height: .fixed(h), gap: margin, padding: .x(margin)) { v =>
+        ui_summary_card(mut v, "sum_cpu", pal, st, .Cpu, cpu_sub, btop.model.CANVAS_CPU_SPARK, pad)
+        ui_summary_card(mut v, "sum_mem", pal, st, .Memory, memory_pair(st.snapshot.mem), btop.model.CANVAS_MEM_SPARK, pad)
+        if gpu { ui_summary_card(mut v, "sum_gpu", pal, st, .Gpu, gpu_summary(st.snapshot.gpu), btop.model.CANVAS_GPU_SPARK, pad) }
+        ui_summary_card(mut v, "sum_disk", pal, st, .Disk, disk, btop.model.CANVAS_DISK_SPARK, pad)
+        ui_summary_card(mut v, "sum_net", pal, st, .Network, net, btop.model.CANVAS_NET_SPARK, pad)
     }
 }
 
@@ -217,52 +276,70 @@ priv fn ui_draw_toast(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState) 
     }
 }
 
-priv fn hint(key: str, label: str) -> tui.kit.KeyHint {
-    tui.kit.KeyHint { key: key.clone(), label: label.clone() }
+/// Footer entry. Lower ranks survive longest when the row runs out of space.
+priv struct Hint {
+    key: str
+    label: str
+    rank: u64
 }
 
-priv fn ui_draw_footer(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState) {
-    let hints: Vec<tui.kit.KeyHint> = match st.modal {
-        .Colors => if st.editor.editing {
+priv fn hint(key: str, label: str, rank: u64 = 0) -> Hint {
+    Hint { key: key.clone(), label: label.clone(), rank }
+}
+
+priv fn footer_hints(st: btop.model.AppState) -> Vec<Hint> {
+    match st.modal {
+        .Colors => return if st.editor.editing {
             [hint("Enter", "Apply"), hint("Esc", "Cancel edit")]
         } else {
             [hint("↑↓", "Select"), hint("←→", "Cycle"), hint("e", "Edit"), hint("d", "Inherit"), hint("s", "Save"), hint("Esc", "Close")]
         }
-        .Inspect { .. } => [hint("p", "Pause/Resume"), hint("x", "End"), hint("X", "Kill"), hint("Esc", "Close")]
-        .ConfirmSignal { .. } | .ConfirmGroupSignal { .. } => [hint("Enter/y", "Confirm"), hint("Esc/n", "Cancel")]
-        .None => if st.search_focused {
-            [hint("Type", "Filter"), hint("Enter", "Keep"), hint("Esc", "Clear")]
-        } else {
-            let list: Vec<tui.kit.KeyHint> = match st.tab {
-                .Processes => {
-                    let p: Vec<tui.kit.KeyHint> = [hint("/", "Search"), hint("g", "Group"), hint("t", "Tree"), hint("s", "Sort")]
-                    if st.group_mode {
-                        p.push(hint("←→", "Fold"))
-                    } else {
-                        p.push(hint("Enter", "Inspect"))
-                    }
-                    p
-                }
-                .Performance => [hint("↑↓", "Category"), hint("c m d n g", "Jump")]
-                _ => [hint("1–4", "Tabs")]
+        .Inspect { .. } => return [hint("p", "Pause/Resume"), hint("x", "End"), hint("X", "Kill"), hint("Esc", "Close")]
+        .ConfirmSignal { .. } | .ConfirmGroupSignal { .. } => return [hint("Enter/y", "Confirm"), hint("Esc/n", "Cancel")]
+        .None => ()
+    }
+    if st.search_focused { return [hint("Type", "Filter"), hint("Enter", "Keep"), hint("Esc", "Clear")] }
+    let list: Vec<Hint> = match st.tab {
+        .Processes => [
+            hint("/", "Search"), hint("g", "Group"), hint("t", "Tree", 1), hint("s", "Sort", 1),
+            if btop.app.selected_visible_row(st) is .Some(.Group { .. }) { hint("Enter", "Expand", 1) } else { hint("Enter", "Inspect", 1) },
+            hint("x", "End", 4), hint("X", "Kill", 6), hint("S", "Reverse", 7), hint("p", "Pause Proc", 8),
+        ]
+        .Performance => [hint("↑↓", "Category"), hint("c m d n g", "Jump", 1)]
+        _ => [hint("1–4", "Tabs")]
+    }
+    list.push(hint("Space", "Pause UI", 3))
+    list.push(hint("F5", "Refresh", 5))
+    list.push(hint("T", "Theme", 2))
+    list.push(hint("C", "Colors"))
+    list.push(hint("?", "Help"))
+    list.push(hint("q", "Quit"))
+    list
+}
+
+/// Keycap hints, trimmed by rank until the row fits.
+priv fn ui_draw_footer(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let hints = footer_hints(st)
+    let room = ui_sub_sat(v.width().to_u64(), 2)
+    loop {
+        let used: u64 = 0
+        let last: u64 = 0
+        for i in 0..hints.len() {
+            used += hints[i].key.str_width() + hints[i].label.str_width() + 5
+            if hints[i].rank >= hints[last].rank { last = i }
+        }
+        if used <= room + 2 || hints[last].rank == 0 { break }
+        let _ = hints.remove(last) catch { std.NotFound { .. } => break }
+    }
+    let flat = pal.overlay.is_default()
+    v.row_keyed("footer", width: .Fill, height: .fixed(1), gap: 2, padding: .x(if flat { 0 } else { 1 }), background: pal.sunken, clip: true) { v =>
+        for i in 0..hints.len() {
+            v.rich(height: .fixed(1)) { v =>
+                v.span(" ${hints[i].key} ", foreground: pal.accent, background: pal.overlay, bold: true)
+                v.span(if flat { hints[i].label } else { " ${hints[i].label}" }, foreground: pal.quiet, attributes: pal.quiet_attr)
             }
-            if st.tab == .Processes && v.width() >= 140 {
-                list.push(hint("S", "Reverse"))
-                list.push(hint("p", "Pause Proc"))
-                list.push(hint("x/X", "End/Kill"))
-            }
-            if st.tab != .Processes || v.width() >= 104 {
-                list.push(hint("Space", "Pause UI"))
-                list.push(hint("F5", "Refresh"))
-            }
-            if st.tab != .Performance || v.width() >= 90 { list.push(hint("T", "Theme")) }
-            list.push(hint("C", "Colors"))
-            list.push(hint("?", "Help"))
-            list.push(hint("q", "Quit"))
-            list
         }
     }
-    tui.kit.key_hints(mut v, "footer", hints)
 }
 
 priv fn editor_input(mut v: tui.View<btop.model.Msg>, key: str, input: tui.TextInputState, placeholder: str, width: u64, pal: Palette) {

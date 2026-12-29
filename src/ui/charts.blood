@@ -1,6 +1,7 @@
 namespace btop.ui
 
-/// Paints every declared Braille canvas in the active frame layer.
+/// Paints every declared chart canvas in the active frame layer. All series use solid eighth
+/// blocks, which render in any Unicode font and fall back to level marks on ASCII terminals.
 priv fn paint_chart_canvases(
     d: tui.engine.Decl,
     l: tui.engine.Laid,
@@ -10,143 +11,29 @@ priv fn paint_chart_canvases(
     mut g: terminal.Grid,
 ) {
     let pal = resolved_palette(mode, depth, st.colors)
+    if st.tab == .Processes { paint_panel_joints(d, l, st, pal, mut g) }
+    let h = st.history
     tui.paint_each_canvas(d, l, mut g) { slot, area, g =>
-        if slot.tag == btop.model.CANVAS_PERF_MAIN {
-            chart_paint_main(mut g, area, st, pal)
-        } else if slot.tag == btop.model.CANVAS_CPU_SPARK {
-            chart_paint_single(mut g, area, st.history.cpu_total, 1000u64, pal.chart_cpu, pal.chart_fill, pal.raised)
-        } else if slot.tag == btop.model.CANVAS_MEM_SPARK {
-            chart_paint_single(mut g, area, st.history.mem_permille, 1000u64, pal.chart_mem, pal.chart_fill, pal.raised)
-        } else if slot.tag == btop.model.CANVAS_DISK_SPARK {
-            let scale = chart_dual_scale(st.history.disk_read, st.history.disk_write)
-            chart_paint_dual(mut g, area, st.history.disk_read, st.history.disk_write, scale, pal.chart_disk_r, pal.chart_disk_w, pal.raised)
-        } else if slot.tag == btop.model.CANVAS_NET_SPARK {
-            let scale = chart_dual_scale(st.history.net_rx, st.history.net_tx)
-            chart_paint_dual(mut g, area, st.history.net_rx, st.history.net_tx, scale, pal.chart_net_rx, pal.chart_net_tx, pal.raised)
+        match slot.tag {
+            btop.model.CANVAS_PERF_MAIN => chart_paint_main(mut g, area, st, pal)
+            btop.model.CANVAS_CPU_SPARK => chart_bars(mut g, area, h.cpu_total, spark_scale(h.cpu_total), pal.chart_cpu, pal.base, pal)
+            btop.model.CANVAS_MEM_SPARK => chart_bars(mut g, area, h.mem_permille, 1000, pal.chart_mem, pal.base, pal)
+            btop.model.CANVAS_GPU_SPARK => chart_bars(mut g, area, h.gpu_busy, spark_scale(h.gpu_busy), pal.chart_gpu, pal.base, pal)
+            btop.model.CANVAS_DISK_SPARK => spark_dual(mut g, area, h.disk_read, h.disk_write, pal.chart_disk_r, pal.chart_disk_w, pal)
+            btop.model.CANVAS_NET_SPARK => spark_dual(mut g, area, h.net_rx, h.net_tx, pal.chart_net_rx, pal.chart_net_tx, pal)
+            btop.model.CANVAS_MEM_STACK => paint_memory_stack(mut g, area, st.snapshot.mem, pal)
+            _ => ()
         }
     }
+}
+
+/// Peak-relative scale for percentage sparklines. The 25% floor keeps idle noise low.
+priv fn spark_scale(hist: btop.model.RingBuf) -> u64 {
+    std.num.max<u64>(250, hist.max_val())
 }
 
 priv fn chart_dual_scale(a: btop.model.RingBuf, b: btop.model.RingBuf) -> u64 {
-    let ma = a.max_val()
-    let mb = b.max_val()
-    let peak = if ma > mb { ma } else { mb }
-    if peak < 1024u64 { 1024u64 } else { peak }
-}
-
-priv fn chart_paint_main(mut g: terminal.Grid, area: ui.tokens.Area, st: btop.model.AppState, pal: Palette) {
-    if area.w < 2u16 || area.h < 1u16 {
-        return
-    }
-    let cat = st.perf_cat
-    let rate = cat == .Disk || cat == .Network
-    let scale: u64 = match cat {
-        .Disk => chart_dual_scale(st.history.disk_read, st.history.disk_write)
-        .Network => chart_dual_scale(st.history.net_rx, st.history.net_tx)
-        _ => 1000
-    }
-    let plot = chart_axes(mut g, area, scale, rate, pal)
-    match cat {
-        .Cpu => chart_paint_single(mut g, plot, st.history.cpu_total, scale, pal.chart_cpu, pal.chart_fill, pal.sunken)
-        .Memory => chart_paint_single(mut g, plot, st.history.mem_permille, scale, pal.chart_mem, pal.chart_fill, pal.sunken)
-        .Disk => chart_paint_dual(mut g, plot, st.history.disk_read, st.history.disk_write, scale, pal.chart_disk_r, pal.chart_disk_w, pal.sunken)
-        .Network => chart_paint_dual(mut g, plot, st.history.net_rx, st.history.net_tx, scale, pal.chart_net_rx, pal.chart_net_tx, pal.sunken)
-        .Gpu => chart_paint_single(mut g, plot, st.history.gpu_busy, scale, pal.chart_gpu, pal.chart_fill, pal.sunken)
-    }
-}
-
-/// Reserve a gutter for the scale so traces never overwrite labels.
-priv fn chart_axes(mut g: terminal.Grid, area: ui.tokens.Area, scale: u64, rate: bool, pal: Palette) -> ui.tokens.Area {
-    if area.w < 24 || area.h < 6 { return area }
-    let gutter: u16 = if rate { 11 } else { 6 }
-    let plot = ui.tokens.Area { x: area.x + gutter, w: area.w - gutter, ..area }
-    let labels = tui.to_term_style(pal.quiet, pal.sunken, 0)
-    let guide = tui.to_term_style(pal.border, pal.sunken, ui.tokens.ATTR_DIM)
-    for tick in 0..5 {
-        let y = area.y.to_u64() + ((area.h.to_u64() - 1) * tick + 2) / 4
-        let level = 4 - tick
-        let value = scale / 4 * level + scale % 4 * level / 4
-        let label = if rate { btop.util.fmt_rate(value) } else { "${level * 25}%" }
-        let w = gutter.to_u64() - 1
-        let _ = terminal.put_str_clipped(mut g, area.x.to_u64(), y, w, btop.util.pad_left(label, w), labels)
-        if tick > 0 && tick < 4 {
-            terminal.hline(mut g, plot.x.to_u64(), y, plot.w.to_u64(), .Single, guide)
-        }
-    }
-    plot
-}
-
-priv fn chart_paint_single(
-    mut g: terminal.Grid,
-    area: ui.tokens.Area,
-    hist: btop.model.RingBuf,
-    scale: u64,
-    line_color: tui.Color,
-    fill_color: tui.Color,
-    bg: tui.Color,
-) {
-    if area.w < 2u16 || area.h < 1u16 || scale == 0u64 || hist.len == 0u64 {
-        return
-    }
-    let w = area.w.to_u64()
-    let h = area.h.to_u64()
-    let sw = w * 2u64
-    let sh = h * 4u64
-    let line_style = tui.to_term_style(line_color, bg, 0u16)
-    let fill_style = tui.to_term_style(fill_color, bg, ui.tokens.ATTR_DIM)
-    for r in 0..h {
-        for c in 0..w {
-            let line_mask = chart_line_mask(hist, c, r, sw, sh, scale)
-            let fill_mask = chart_fill_mask(hist, c, r, sw, sh, scale)
-            if line_mask != 0u8 {
-                terminal.put_braille(mut g, area.x.to_u64() + c, area.y.to_u64() + r, line_mask | fill_mask, line_style)
-            } else if fill_mask != 0u8 {
-                terminal.put_braille(mut g, area.x.to_u64() + c, area.y.to_u64() + r, fill_mask, fill_style)
-            }
-        }
-    }
-}
-
-priv fn chart_paint_dual(
-    mut g: terminal.Grid,
-    area: ui.tokens.Area,
-    hist_a: btop.model.RingBuf,
-    hist_b: btop.model.RingBuf,
-    scale: u64,
-    color_a: tui.Color,
-    color_b: tui.Color,
-    bg: tui.Color,
-) {
-    if area.w < 2u16 || area.h < 1u16 || scale == 0u64 {
-        return
-    }
-    if hist_a.len == 0u64 && hist_b.len == 0u64 {
-        return
-    }
-    let w = area.w.to_u64()
-    let h = area.h.to_u64()
-    let sw = w * 2u64
-    let sh = h * 4u64
-    let style_a = tui.to_term_style(color_a, bg, 0u16)
-    let style_b = tui.to_term_style(color_b, bg, 0u16)
-    for r in 0..h {
-        for c in 0..w {
-            let mask_a = chart_line_mask(hist_a, c, r, sw, sh, scale)
-            let mask_b = chart_line_mask(hist_b, c, r, sw, sh, scale)
-            let col = area.x.to_u64() + c
-            let row = area.y.to_u64() + r
-            if mask_a != 0u8 && mask_b != 0u8 {
-                let combined = mask_a | mask_b
-                let use_a = mask_a.popcount() >= mask_b.popcount()
-                let style = if use_a { style_a } else { style_b }
-                terminal.put_braille(mut g, col, row, combined, style)
-            } else if mask_a != 0u8 {
-                terminal.put_braille(mut g, col, row, mask_a, style_a)
-            } else if mask_b != 0u8 {
-                terminal.put_braille(mut g, col, row, mask_b, style_b)
-            }
-        }
-    }
+    std.num.max<u64>(1024, std.num.max<u64>(a.max_val(), b.max_val()))
 }
 
 /// Keep the latest sample on the right. Expand short histories across wide plots
@@ -160,98 +47,262 @@ priv fn chart_sample_index(hist: btop.model.RingBuf, sw: u64, sx: u64) -> Option
     if index < start { .None } else { .Some(index - start) }
 }
 
-priv fn chart_y(value: u64, scale: u64, sh: u64) -> u64 {
-    if sh <= 1u64 || scale == 0u64 {
-        return 0u64
-    }
-    let clamped = if value > scale { scale } else { value }
-    let span = sh - 1u64
-    let level = if clamped >= scale { span }
-        else if clamped > std.u64.MAX / span { (clamped.to_f64() / scale.to_f64() * span.to_f64()).to_u64() }
-        else { (clamped * span) / scale }
-    span - level
+/// Bar height in eighths of a cell. A recorded sample always shows at least one eighth.
+priv fn chart_level(value: u64, scale: u64, units: u64) -> u64 {
+    if units == 0 || scale == 0 { return 0 }
+    let level = if value >= scale { units }
+        else { (value.to_f64() / scale.to_f64() * units.to_f64() + 0.5).to_u64() }
+    std.num.clamp<u64>(level, 1, units)
 }
 
-priv fn chart_braille_bit(dx: u64, dy: u64) -> u8 {
-    if dx == 0u64 {
-        match dy {
-            0u64 => 0x01u8
-            1u64 => 0x02u8
-            2u64 => 0x04u8
-            _ => 0x40u8
-        }
-    } else {
-        match dy {
-            0u64 => 0x08u8
-            1u64 => 0x10u8
-            2u64 => 0x20u8
-            _ => 0x80u8
-        }
+/// Bars are brightest at the crest and settle toward the background below it.
+/// Indexed colors cannot blend, so they stay solid.
+priv fn bar_shade(color: tui.Color, bg: tui.Color, below_crest: u64, h: u64) -> tui.Color {
+    if h < 3 { return color }
+    tui.Color.tint(bg, color, (255 - std.num.min<u64>(below_crest, h) * 110 / h).to_u8())
+}
+
+/// One bottom-anchored column of `level` eighths inside `area`.
+priv fn bar_up(mut g: terminal.Grid, area: ui.tokens.Area, x: u64, level: u64, color: tui.Color, bg: tui.Color) {
+    let h = area.h.to_u64()
+    let cells = (level + 7) / 8
+    for r in 0..std.num.min(cells, h) {
+        let ink = tui.to_term_style(bar_shade(color, bg, cells - 1 - r, h), bg, 0)
+        let n = std.num.min<u64>(level - r * 8, 8)
+        terminal.put_eighth_v(mut g, x, area.y.to_u64() + h - 1 - r, n.to_u8(), ink)
     }
 }
 
-priv fn chart_line_mask(hist: btop.model.RingBuf, c: u64, r: u64, sw: u64, sh: u64, scale: u64) -> u8 {
-    let n = hist.len
-    if n == 0u64 || scale == 0u64 {
-        return 0u8
-    }
-    let sy_base = r * 4u64
-    let mask = 0u8
-    for dx in 0..2u64 {
-        let sx = c * 2u64 + dx
-        let cur_opt = chart_sample_index(hist, sw, sx)
-        if cur_opt is .Some(cur_idx) {
-            let y_cur = chart_y(hist.at(cur_idx), scale, sh)
-            let low = y_cur
-            let high = y_cur
-            let has_prev = false
-            if sx > 0u64 {
-                let prev_opt = chart_sample_index(hist, sw, sx - 1u64)
-                if prev_opt is .Some(prev_idx) {
-                    let y_prev = chart_y(hist.at(prev_idx), scale, sh)
-                    if y_prev < y_cur {
-                        low = y_prev
-                    } else {
-                        low = y_cur
-                    }
-                    if y_prev > y_cur {
-                        high = y_prev
-                    } else {
-                        high = y_cur
-                    }
-                    has_prev = true
-                }
-            }
-            for dy in 0..4u64 {
-                let gy = sy_base + dy
-                let on = if has_prev { gy >= low && gy <= high } else { gy == y_cur }
-                if on {
-                    mask |= chart_braille_bit(dx, dy)
-                }
-            }
+/// One top-anchored column. Reverse video turns a lower block into an upper one.
+priv fn bar_down(mut g: terminal.Grid, area: ui.tokens.Area, x: u64, level: u64, color: tui.Color, bg: tui.Color) {
+    let h = area.h.to_u64()
+    let cells = (level + 7) / 8
+    let ascii = g.glyphs is .Ascii
+    for r in 0..std.num.min(cells, h) {
+        let shade = bar_shade(color, bg, cells - 1 - r, h)
+        let n = std.num.min<u64>(level - r * 8, 8)
+        let y = area.y.to_u64() + r
+        if n == 8 || ascii {
+            terminal.put_eighth_v(mut g, x, y, n.to_u8(), tui.to_term_style(shade, bg, 0))
+        } else {
+            terminal.put_eighth_v(mut g, x, y, (8 - n).to_u8(), tui.to_term_style(shade, bg, ui.tokens.ATTR_REVERSE))
         }
     }
-    mask
 }
 
-priv fn chart_fill_mask(hist: btop.model.RingBuf, c: u64, r: u64, sw: u64, sh: u64, scale: u64) -> u8 {
-    let n = hist.len
-    if n == 0u64 || scale == 0u64 {
-        return 0u8
-    }
-    let sy_base = r * 4u64
-    let mask = 0u8
-    for dx in 0..2u64 {
-        let sx = c * 2u64 + dx
-        let cur_opt = chart_sample_index(hist, sw, sx)
-        if cur_opt is .Some(cur_idx) {
-            let y_cur = chart_y(hist.at(cur_idx), scale, sh)
-            for dy in 0..4u64 {
-                if sy_base + dy >= y_cur {
-                    mask |= chart_braille_bit(dx, dy)
-                }
-            }
+/// Solid area chart with one bar per column and a baseline where no sample exists yet.
+priv fn chart_bars(
+    mut g: terminal.Grid,
+    area: ui.tokens.Area,
+    hist: btop.model.RingBuf,
+    scale: u64,
+    color: tui.Color,
+    bg: tui.Color,
+    pal: Palette,
+) {
+    let w = area.w.to_u64()
+    if w < 2 || area.h == 0 { return }
+    let floor = tui.to_term_style(pal.track, bg, 0)
+    for c in 0..w {
+        let x = area.x.to_u64() + c
+        if chart_sample_index(hist, w, c) is .Some(i) {
+            bar_up(mut g, area, x, chart_level(hist.at(i), scale, area.h.to_u64() * 8), color, bg)
+        } else {
+            terminal.put_eighth_v(mut g, x, area.bottom() - 1, 1, floor)
         }
     }
-    mask
+}
+
+/// Two series in a summary card: one lane each when there is room, otherwise their total
+/// colored by whichever series dominates the sample.
+priv fn spark_dual(
+    mut g: terminal.Grid,
+    area: ui.tokens.Area,
+    a: btop.model.RingBuf,
+    b: btop.model.RingBuf,
+    color_a: tui.Color,
+    color_b: tui.Color,
+    pal: Palette,
+) {
+    if area.h >= 2 {
+        let scale = chart_dual_scale(a, b)
+        let lane = ui.tokens.Area { h: area.h / 2, ..area }
+        chart_bars(mut g, lane, a, scale, color_a, pal.base, pal)
+        chart_bars(mut g, ui.tokens.Area { y: area.y + lane.h, ..lane }, b, scale, color_b, pal.base, pal)
+        return
+    }
+    let w = area.w.to_u64()
+    if w < 2 || area.h == 0 { return }
+    let peak: u64 = 1024
+    for i in 0..a.len { peak = std.num.max(peak, std.u64.saturating_add(a.at(i), b.at(i))) }
+    let floor = tui.to_term_style(pal.track, pal.base, 0)
+    for c in 0..w {
+        let x = area.x.to_u64() + c
+        if chart_sample_index(a, w, c) is .Some(i) {
+            let total = std.u64.saturating_add(a.at(i), b.at(i))
+            bar_up(mut g, area, x, chart_level(total, peak, 8), if b.at(i) > a.at(i) { color_b } else { color_a }, pal.base)
+        } else {
+            terminal.put_eighth_v(mut g, x, area.y.to_u64(), 1, floor)
+        }
+    }
+}
+
+priv fn chart_paint_main(mut g: terminal.Grid, area: ui.tokens.Area, st: btop.model.AppState, pal: Palette) {
+    if area.w < 2 || area.h == 0 { return }
+    let h = st.history
+    let bg = pal.base
+    match st.perf_cat {
+        .Cpu => chart_bars(mut g, percent_axes(mut g, area, pal), h.cpu_total, 1000, pal.chart_cpu, bg, pal)
+        .Memory => chart_bars(mut g, percent_axes(mut g, area, pal), h.mem_permille, 1000, pal.chart_mem, bg, pal)
+        .Gpu => chart_bars(mut g, percent_axes(mut g, area, pal), h.gpu_busy, 1000, pal.chart_gpu, bg, pal)
+        .Disk => chart_mirror(mut g, area, h.disk_read, h.disk_write, pal.chart_disk_r, pal.chart_disk_w, pal)
+        .Network => chart_mirror(mut g, area, h.net_rx, h.net_tx, pal.chart_net_rx, pal.chart_net_tx, pal)
+    }
+}
+
+priv fn axis_label(mut g: terminal.Grid, area: ui.tokens.Area, y: u64, gutter: u64, label: str, pal: Palette) {
+    let ink = tui.to_term_style(pal.quiet, pal.base, pal.quiet_attr)
+    let _ = terminal.put_str_clipped(mut g, area.x.to_u64(), y, gutter - 1, btop.util.pad_left(label, gutter - 1), ink)
+}
+
+priv fn guide_line(mut g: terminal.Grid, plot: ui.tokens.Area, y: u64, pal: Palette) {
+    // Ghost the grid behind the data: tinted on RGB palettes, dimmed on indexed ones.
+    let ink = tui.to_term_style(tui.Color.tint(pal.base, pal.border, 150), pal.base, pal.quiet_attr)
+    terminal.hline(mut g, plot.x.to_u64(), y, plot.w.to_u64(), .Single, ink)
+}
+
+/// Reserves a gutter for percentage labels so bars never cover them.
+priv fn percent_axes(mut g: terminal.Grid, area: ui.tokens.Area, pal: Palette) -> ui.tokens.Area {
+    if area.w < 24 || area.h < 5 { return area }
+    let plot = ui.tokens.Area { x: area.x + 6, w: area.w - 6, ..area }
+    let steps: u64 = if area.h >= 9 { 4 } else { 2 }
+    for tick in 0..=steps {
+        let y = area.y.to_u64() + ((area.h.to_u64() - 1) * tick + steps / 2) / steps
+        axis_label(mut g, area, y, 6, "${(steps - tick) * 100 / steps}%", pal)
+        if tick < steps { guide_line(mut g, plot, y, pal) }
+    }
+    plot
+}
+
+/// Two rates around a shared zero axis: the first grows up and the second grows down,
+/// both on the same scale, so neither hides the other.
+priv fn chart_mirror(
+    mut g: terminal.Grid,
+    area: ui.tokens.Area,
+    a: btop.model.RingBuf,
+    b: btop.model.RingBuf,
+    color_a: tui.Color,
+    color_b: tui.Color,
+    pal: Palette,
+) {
+    let scale = chart_dual_scale(a, b)
+    let half = (area.h - 1) / 2
+    if half == 0 { return }
+    let labels = area.w >= 24
+    let gutter: u16 = if labels { 11 } else { 0 }
+    let plot = ui.tokens.Area { x: area.x + gutter, w: area.w - gutter, ..area }
+    let up = ui.tokens.Area { h: half, ..plot }
+    let down = ui.tokens.Area { y: area.y + half + 1, h: half, ..plot }
+    let zero = (area.y + half).to_u64()
+    let last = down.bottom() - 1
+    if labels {
+        axis_label(mut g, area, area.y.to_u64(), 11, btop.util.fmt_rate(scale), pal)
+        axis_label(mut g, area, zero, 11, "0 B/s", pal)
+        axis_label(mut g, area, last, 11, btop.util.fmt_rate(scale), pal)
+    }
+    guide_line(mut g, plot, area.y.to_u64(), pal)
+    guide_line(mut g, plot, last, pal)
+    if half >= 6 {
+        let mid = half.to_u64() / 2
+        if labels {
+            axis_label(mut g, area, area.y.to_u64() + mid, 11, btop.util.fmt_rate(scale / 2), pal)
+            axis_label(mut g, area, last - mid, 11, btop.util.fmt_rate(scale / 2), pal)
+        }
+        guide_line(mut g, plot, area.y.to_u64() + mid, pal)
+        guide_line(mut g, plot, last - mid, pal)
+    }
+    terminal.hline(mut g, plot.x.to_u64(), zero, plot.w.to_u64(), .Single, tui.to_term_style(pal.border, pal.base, 0))
+    let w = plot.w.to_u64()
+    let units = half.to_u64() * 8
+    for c in 0..w {
+        let x = plot.x.to_u64() + c
+        if chart_sample_index(a, w, c) is .Some(i) { bar_up(mut g, up, x, chart_level(a.at(i), scale, units), color_a, pal.base) }
+        if chart_sample_index(b, w, c) is .Some(i) { bar_down(mut g, down, x, chart_level(b.at(i), scale, units), color_b, pal.base) }
+    }
+}
+
+/// Colors of the stacked memory bar, in order: used, cached, buffers, free.
+priv fn memory_colors(pal: Palette) -> [tui.Color; 4] {
+    [pal.chart_mem, pal.link, pal.warn, pal.track]
+}
+
+/// Full-width stacked bar. Segment boundaries land on eighths of a cell.
+priv fn paint_memory_stack(mut g: terminal.Grid, area: ui.tokens.Area, mem: btop.model.MemSnapshot, pal: Palette) {
+    let w = area.w.to_u64()
+    if w == 0 || area.h == 0 || mem.total_kib == 0 { return }
+    let colors = memory_colors(pal)
+    let parts: [u64; 3] = [mem.used_kib, mem.cached_kib, mem.buffers_kib]
+    let ends: [u64; 4] = [w * 8; 4]
+    let sum: u64 = 0
+    for i in 0..parts.len() {
+        sum = std.num.min(std.u64.saturating_add(sum, parts[i]), mem.total_kib)
+        ends[i] = (sum.to_f64() / mem.total_kib.to_f64() * (w * 8).to_f64() + 0.5).to_u64()
+    }
+    // Without color the segments differ by shade instead.
+    let shades: [u32; 4] = [0x2588, 0x2593, 0x2592, 0x2591]
+    let soft = !solid_track(pal)
+    let y = area.y.to_u64()
+    for c in 0..w {
+        let x = area.x.to_u64() + c
+        let at = c * 8
+        let s: u64 = 0
+        while s < 3 && ends[s] <= at { s += 1 }
+        let next = s
+        while next < 3 && ends[next] < at + 8 { next += 1 }
+        if pal.depth == .Mono || soft && s == 3 {
+            terminal.put_char(mut g, x, y, std.text.Char(if g.glyphs is .Ascii { ASCII_SHADES[s] } else { shades[s] }), tui.to_term_style(colors[s], pal.base, 0))
+            continue
+        }
+        let under = if next == s { colors[s] } else if soft && next == 3 { pal.base } else { colors[next] }
+        let n = std.num.min<u64>(ends[s] - at, 8)
+        terminal.put_eighth_h(mut g, x, y, n.to_u8(), tui.to_term_style(colors[s], under, 0))
+    }
+}
+
+priv const ASCII_SHADES: [u32; 4] = ['#', '=', '+', '-']
+
+/// Joins the process panel's inner rules to its frame and marks the scroll position on the
+/// right edge. Runs after the base layer paints and before any dialog covers it.
+priv fn paint_panel_joints(d: tui.engine.Decl, l: tui.engine.Laid, st: btop.model.AppState, pal: Palette, mut g: terminal.Grid) {
+    let id = tui.Id.root().child("app_root").child("content").child("proc_root")
+    let .Some(panel) = laid_rect(d, l, id) else { return }
+    if panel.w < 3 || panel.h < 3 || panel.right() > g.cols || panel.bottom() > g.rows { return }
+    let ascii = g.glyphs is .Ascii
+    let left = panel.x.to_u64()
+    let right = panel.right() - 1
+    let ink = tui.to_term_style(pal.border, pal.base, 0)
+    for key in ["rule_tools", "rule_head", "rule_detail"] {
+        let .Some(rule) = laid_rect(d, l, id.child(key)) else { continue }
+        terminal.put_char(mut g, left, rule.y.to_u64(), std.text.Char(if ascii { '+' } else { 0x251c }), ink)
+        terminal.put_char(mut g, right, rule.y.to_u64(), std.text.Char(if ascii { '+' } else { 0x2524 }), ink)
+    }
+    let .Some(body) = laid_rect(d, l, id.child("proc_body")) else { return }
+    let view = body.h.to_u64()
+    let count = st.visible_rows.len()
+    if body.right() != right || view == 0 || count <= view { return }
+    let table = st.table
+    table.clamp(count, view)
+    let (start, _) = table.visible_bounds(count, view)
+    let size = std.num.max<u64>(1, view * view / count)
+    let top = body.y.to_u64() + start * (view - size) / (count - view)
+    let thumb = tui.to_term_style(pal.quiet, pal.base, pal.quiet_attr)
+    for r in 0..size {
+        terminal.put_char(mut g, right, top + r, std.text.Char(if ascii { '#' } else { 0x2503 }), thumb)
+    }
+}
+
+priv fn laid_rect(d: tui.engine.Decl, l: tui.engine.Laid, id: tui.Id) -> Option<ui.tokens.Area> {
+    let node = d.find(id)
+    if node == tui.engine.NO_NODE || node.to_u64() >= l.rect.len() { return .None }
+    .Some(l.rect[node.to_u64()])
 }
