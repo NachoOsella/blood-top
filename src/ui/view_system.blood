@@ -29,7 +29,7 @@ priv fn ui_sys_hardware(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState
         background: pal.raised,
         border: .Rounded,
         border_color: pal.border,
-        padding: .x(1),
+        padding: .x(if v.width() >= 110 { 2 } else { 1 }),
     ) { v =>
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
             v.text("Hardware & OS", height: .fixed(1), foreground: pal.title, background: pal.raised, bold: true)
@@ -159,19 +159,25 @@ priv fn ui_sys_memory_panel(
         background: pal.raised,
         border: .Rounded,
         border_color: pal.border,
-        padding: .x(1),
+        padding: .x(if v.width() >= 110 { 2 } else { 1 }),
     ) { v =>
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
             v.text("Memory & Swap", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
             v.text(used_pct, height: .fixed(1), foreground: pal.quiet, background: pal.raised)
         }
         if mem_rows >= 1u64 {
-            ui_bar_row(mut v, "Used", used_txt, used_pm, usage_color(used_pm, pal), pal)
+            ui_bar_row(mut v, "Used", used_txt, used_pm, pal.chart_mem, pal)
         }
-        if mem_rows >= 2u64 {
+        if mem_rows == 4 {
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Cached $cached_txt", width: .FillWeight(1), foreground: pal.chart_mem)
+                v.text("Free $free_txt", width: .FillWeight(1), foreground: pal.ok)
+            }
+            ui_bar_row(mut v, "Buffers", buffers_txt, buffers_pm, pal.link, pal)
+        } else if mem_rows >= 2u64 {
             ui_bar_row(mut v, "Available", avail_txt, avail_pm, pal.ok, pal)
         }
-        if mem_rows >= 3u64 {
+        if mem_rows >= 3 && mem_rows != 4 {
             ui_bar_row(mut v, "Cached", cached_txt, cached_pm, pal.accent, pal)
         }
         if mem_rows >= 4u64 {
@@ -182,6 +188,9 @@ priv fn ui_sys_memory_panel(
         }
         if mem_rows >= 6u64 {
             ui_bar_row(mut v, "Free", free_txt, free_pm, pal.quiet, pal)
+        }
+        if mem_rows >= 7 {
+            v.text("RAM ${memory_pair(st.snapshot.mem)} · Swap ${btop.util.fmt_kib(st.snapshot.mem.swap_total_kib)}", width: .Fill, foreground: pal.quiet)
         }
     }
 }
@@ -204,7 +213,7 @@ priv fn ui_sys_cores_panel(
         background: pal.raised,
         border: .Rounded,
         border_color: pal.border,
-        padding: .x(1),
+        padding: .x(if v.width() >= 110 { 2 } else { 1 }),
     ) { v =>
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
             v.text("CPU Cores", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
@@ -234,6 +243,10 @@ priv fn ui_sys_sensors(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState,
         let temp_fg = ui_temp_color(sensor.temp_mc, sensor.crit_mc, pal);
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
             v.text_untrusted(sensor.label, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.raised)
+            let limit: i32 = if sensor.crit_mc > 0 { sensor.crit_mc } else { 100_000 }
+            let heat = ui_ratio_permille(std.num.max<i32>(0, sensor.temp_mc).to_u64(), limit.to_u64())
+            v.progress(width: .fixed(if v.width() >= 110 { 10 } else { 5 }), permille: heat,
+                foreground: usage_color(heat, pal), track_color: pal.track)
             v.text(temp_txt, width: .fixed(6), height: .fixed(1), align: .End, cut: .Right, foreground: temp_fg, background: pal.raised)
         }
     }
@@ -256,16 +269,26 @@ priv fn ui_sys_disks(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, p
         v.text("No disk devices", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
         return
     }
-    let shown = if n > content_rows { content_rows - 1u64 } else { n };
+    let roomy = v.width() >= 110
+    let rate_w: u16 = if roomy { 10 } else { 6 }
+    let count = content_rows
+    if count >= 3 {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text("Device", width: .Fill, foreground: pal.quiet, bold: true)
+            v.text("Read", width: .fixed(rate_w), align: .End, foreground: pal.quiet, bold: true)
+            v.text("Write", width: .fixed(rate_w), align: .End, foreground: pal.quiet, bold: true)
+        }
+        count -= 1
+    }
+    let shown = if n > count { count - 1 } else { n }
     for i in 0..shown {
         let dev = st.snapshot.disk.devices[i];
-        let r = fmt_rate_short(dev.read_bps);
-        let w = fmt_rate_short(dev.write_bps);
-        let val = "R${r} W${w}";
-        let val_fg = usage_color(dev.busy_permille, pal);
+        let a = if roomy { btop.util.fmt_rate(dev.read_bps) } else { fmt_rate_short(dev.read_bps) }
+        let b = if roomy { btop.util.fmt_rate(dev.write_bps) } else { fmt_rate_short(dev.write_bps) }
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
-            v.text_untrusted(dev.name, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.raised)
-            v.text(val, height: .fixed(1), foreground: val_fg, background: pal.raised)
+            v.text_untrusted(dev.name, width: .Fill, height: .fixed(1), foreground: pal.text)
+            v.text(a, width: .fixed(rate_w), align: .End, foreground: pal.chart_disk_r)
+            v.text(b, width: .fixed(rate_w), align: .End, foreground: pal.chart_disk_w)
         }
     }
     if n > shown {
@@ -287,17 +310,27 @@ priv fn ui_sys_net(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal
         v.text("No network interfaces", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
         return
     }
-    let shown = if n > content_rows { content_rows - 1u64 } else { n };
+    let roomy = v.width() >= 110
+    let rate_w: u16 = if roomy { 10 } else { 6 }
+    let count = content_rows
+    if count >= 3 {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text("Link", width: .Fill, foreground: pal.quiet, bold: true)
+            v.text("Down", width: .fixed(rate_w), align: .End, foreground: pal.quiet, bold: true)
+            v.text("Up", width: .fixed(rate_w), align: .End, foreground: pal.quiet, bold: true)
+        }
+        count -= 1
+    }
+    let shown = if n > count { count - 1 } else { n }
     for i in 0..shown {
         let iface = st.snapshot.net.interfaces[i];
-        let state_txt = if iface.is_up { "up" } else { "down" };
-        let state_fg = if iface.is_up { pal.ok } else { pal.quiet };
-        let rx = fmt_rate_short(iface.rx_bps);
-        let tx = fmt_rate_short(iface.tx_bps);
-        let val = "${state_txt} ${rx}/${tx}";
+        let a = if roomy { btop.util.fmt_rate(iface.rx_bps) } else { fmt_rate_short(iface.rx_bps) }
+        let b = if roomy { btop.util.fmt_rate(iface.tx_bps) } else { fmt_rate_short(iface.tx_bps) }
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
-            v.text_untrusted(iface.name, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.raised)
-            v.text(val, width: .fixed(14), height: .fixed(1), align: .End, cut: .Right, foreground: state_fg, background: pal.raised)
+            v.text(if iface.is_up { "●" } else { "○" }, foreground: if iface.is_up { pal.ok } else { pal.quiet })
+            v.text_untrusted(iface.name, width: .Fill, height: .fixed(1), foreground: pal.text)
+            v.text(a, width: .fixed(rate_w), align: .End, foreground: pal.chart_net_rx)
+            v.text(b, width: .fixed(rate_w), align: .End, foreground: pal.chart_net_tx)
         }
     }
     if n > shown {
@@ -313,7 +346,8 @@ priv fn ui_sys_self_perf(mut v: tui.View<btop.model.Msg>, st: btop.model.AppStat
     let refresh = fmt_interval_ms(st.refresh_ms);
     let sample_us = fmt_u64(st.snapshot.sample_us);
     let render_us = fmt_u64(st.last_render_us);
-    let metrics = "Sample ${sample_us}µs · Render ${render_us}µs · Refresh ${refresh} · ${procs} processes · ${threads} threads";
+    let metrics = "Sample ${sample_us}µs · Render ${render_us}µs · Refresh ${refresh}"
+    if v.width() >= 96 { metrics.push(" · $procs processes · $threads threads") }
     v.col_keyed(
         "sys_self",
         width: .Fill,
@@ -321,7 +355,7 @@ priv fn ui_sys_self_perf(mut v: tui.View<btop.model.Msg>, st: btop.model.AppStat
         background: pal.raised,
         border: .Rounded,
         border_color: pal.border,
-        padding: .x(1),
+        padding: .x(if v.width() >= 110 { 2 } else { 1 }),
     ) { v =>
         if inner_h >= 2u64 {
             v.text("blood-top self-performance", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
@@ -339,7 +373,7 @@ priv fn ui_draw_system(
 ) {
     let compact = content_h < 22u64;
     let hw_h: u64 = if content_h >= 30u64 { 5u64 } else if compact { 3u64 } else { 4u64 };
-    let mid_h: u64 = if content_h >= 30u64 { 10u64 } else if compact { 5u64 } else { 7u64 };
+    let mid_h: u64 = if content_h >= 30 { std.num.min<u64>(content_h / 3, 16) } else if compact { 5 } else { 7 }
     let self_h: u64 = if compact { 3u64 } else { 4u64 };
     let used = hw_h + mid_h + self_h;
     let lower_h = if content_h > used { content_h - used } else { 0u64 };
@@ -360,7 +394,7 @@ priv fn ui_draw_system(
                     background: pal.raised,
                     border: .Rounded,
                     border_color: pal.border,
-                    padding: .x(1),
+                    padding: .x(if v.width() >= 110 { 2 } else { 1 }),
                 ) { v =>
                     ui_sys_sensors(mut v, st, pal, lower_rows)
                 }
@@ -371,7 +405,7 @@ priv fn ui_draw_system(
                     background: pal.raised,
                     border: .Rounded,
                     border_color: pal.border,
-                    padding: .x(1),
+                    padding: .x(if v.width() >= 110 { 2 } else { 1 }),
                 ) { v =>
                     ui_sys_disks(mut v, st, pal, lower_rows)
                 }
@@ -382,7 +416,7 @@ priv fn ui_draw_system(
                     background: pal.raised,
                     border: .Rounded,
                     border_color: pal.border,
-                    padding: .x(1),
+                    padding: .x(if v.width() >= 110 { 2 } else { 1 }),
                 ) { v =>
                     ui_sys_net(mut v, st, pal, lower_rows)
                 }
@@ -398,50 +432,51 @@ priv fn ui_help_heading(mut v: tui.View<btop.model.Msg>, title: str, pal: Palett
 
 priv fn ui_help_line(mut v: tui.View<btop.model.Msg>, key: str, label: str, pal: Palette) {
     v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
-        v.text(key, width: .fixed(10), height: .fixed(1), cut: .Right, foreground: pal.accent, background: pal.base, bold: true)
+        v.text(key, width: .fixed(11), height: .fixed(1), cut: .Right, foreground: pal.accent, background: pal.base, bold: true)
         v.text(label, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.base)
     }
 }
 
 priv fn ui_help_left(mut v: tui.View<btop.model.Msg>, pal: Palette) {
     ui_help_heading(mut v, "Navigation", pal)
-    ui_help_line(mut v, "1-4", "Switch between tabs", pal)
-    ui_help_line(mut v, "Tab", "Move keyboard focus", pal)
-    ui_help_line(mut v, "Shift+Tab", "Move focus backward", pal)
-    ui_help_line(mut v, "Esc", "Close modal or clear search", pal)
+    ui_help_line(mut v, "1–4", "Switch tabs", pal)
+    ui_help_line(mut v, "Tab", "Next tab", pal)
+    ui_help_line(mut v, "Shift+Tab", "Previous tab", pal)
+    ui_help_line(mut v, "?", "Help / Processes", pal)
     v.spacer(.Fill, .fixed(1))
     ui_help_heading(mut v, "Processes", pal)
-    ui_help_line(mut v, "/", "Focus process search", pal)
-    ui_help_line(mut v, "t", "Toggle tree view", pal)
-    ui_help_line(mut v, "u", "Only my processes", pal)
-    ui_help_line(mut v, "k", "Show kernel threads", pal)
-    ui_help_line(mut v, "s", "Sort by column", pal)
+    ui_help_line(mut v, "/  Esc", "Search / clear", pal)
+    ui_help_line(mut v, "↑↓  j k", "Move selection", pal)
+    ui_help_line(mut v, "PgUp PgDn", "Move one page", pal)
+    ui_help_line(mut v, "Home End", "First / last process", pal)
+    ui_help_line(mut v, "t  u  K", "Tree / mine / kernel", pal)
+    ui_help_line(mut v, "s  S or R", "Sort / reverse", pal)
     ui_help_line(mut v, "Enter", "Inspect selected process", pal)
-    ui_help_line(mut v, "e", "End task (SIGTERM)", pal)
-    ui_help_line(mut v, "K", "Force kill (SIGKILL)", pal)
-    ui_help_line(mut v, "Space", "Pause or resume refresh", pal)
-    ui_help_line(mut v, "r", "Refresh snapshot now", pal)
+    ui_help_line(mut v, "p", "Pause / resume process", pal)
+    ui_help_line(mut v, "x  Delete", "End task (SIGTERM)", pal)
+    ui_help_line(mut v, "X", "Force kill (SIGKILL)", pal)
+    ui_help_line(mut v, "y  n", "Confirm / cancel signal", pal)
 }
 
 priv fn ui_help_right(mut v: tui.View<btop.model.Msg>, pal: Palette) {
-    ui_help_heading(mut v, "Performance", pal)
-    ui_help_line(mut v, "Left/Right", "Switch category", pal)
-    ui_help_line(mut v, "Tab", "Move focus to controls", pal)
-    ui_help_line(mut v, "Click", "Pick a category card", pal)
-    v.spacer(.Fill, .fixed(1))
     ui_help_heading(mut v, "Global & Accessibility", pal)
-    ui_help_line(mut v, "p", "Pause or resume sampling", pal)
-    ui_help_line(mut v, "g", "Cycle theme (Dark/Light/HC)", pal)
-    ui_help_line(mut v, "r", "Refresh now", pal)
-    ui_help_line(mut v, "1-4", "Switch tabs", pal)
-    ui_help_line(mut v, "q", "Quit", pal)
-    ui_help_line(mut v, "Ctrl+C", "Quit immediately", pal)
+    ui_help_line(mut v, "Space", "Pause / resume updates", pal)
+    ui_help_line(mut v, "F5", "Refresh now", pal)
+    ui_help_line(mut v, "+ or =  -", "Faster / slower refresh", pal)
+    ui_help_line(mut v, "T", "Cycle theme", pal)
+    ui_help_line(mut v, "C", "Customize colors", pal)
+    ui_help_line(mut v, "q  Ctrl+C", "Quit", pal)
+    v.spacer(.Fill, .fixed(1))
+    ui_help_heading(mut v, "Performance", pal)
+    ui_help_line(mut v, "↑↓  j k", "Switch category", pal)
+    ui_help_line(mut v, "c  m  d", "CPU / memory / disk", pal)
+    ui_help_line(mut v, "n  g", "Network / GPU", pal)
     v.spacer(.Fill, .fixed(1))
     ui_help_heading(mut v, "Mouse Support", pal)
-    ui_help_line(mut v, "Click", "Tabs, cards, and buttons", pal)
-    ui_help_line(mut v, "Header", "Click column to sort", pal)
-    ui_help_line(mut v, "Row", "Click process to inspect", pal)
-    ui_help_line(mut v, "Backdrop", "Click outside modal", pal)
+    ui_help_line(mut v, "Card", "Open performance chart", pal)
+    ui_help_line(mut v, "Header", "Sort by column", pal)
+    ui_help_line(mut v, "Row", "Select process", pal)
+    ui_help_line(mut v, "Wheel", "Move selection", pal)
 }
 
 priv fn ui_draw_help(mut v: tui.View<btop.model.Msg>, pal: Palette, cols: u64) {
@@ -451,6 +486,7 @@ priv fn ui_draw_help(mut v: tui.View<btop.model.Msg>, pal: Palette, cols: u64) {
             v.spacer(.Fill, .fixed(1))
             v.text("blood-top", height: .fixed(1), foreground: pal.quiet, background: pal.base)
         }
+        v.divider(foreground: pal.border)
         if cols >= 72u64 {
             v.row(width: .Fill, height: .Fill, gap: 2) { v =>
                 v.col(width: .FillWeight(1), height: .Fill, gap: 0) { v =>

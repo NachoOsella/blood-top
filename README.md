@@ -1,26 +1,19 @@
 # blood-top
 
-A fast, accessible, traditional Task-Manager-style terminal system monitor for Linux written in pure [Blood](https://github.com/anomalyco/blood) (`blood 0.0.25`) using `pkg/tui` and `pkg/terminal` — with zero C sources.
-
-Instead of `btop`'s dense multi-panel grid, `blood-top` is organized like a classic Task Manager: four clear tabs, plain-English labels, PID-sticky selection, safe signal confirmation dialogs, and high-contrast themes.
+A Linux system monitor written in [Blood](https://github.com/anomalyco/blood) 0.0.25 with `pkg/tui` and `pkg/terminal`. It uses your terminal’s foreground, background and ANSI palette by default, including transparent backgrounds.
 
 ## Features
 
-- **4 clean Task-Manager tabs**:
-  - **Processes (`1`)**: clickable summary strip (auto-hidden below 20 rows), instant search (`/`), filter chips (`Tree`, `My Procs`, `Kernel`), sortable headers with `▼`/`▲` indicators, virtualized rendering, responsive column hiding on narrow terminals (down to `80×24`), and PID-sticky row selection.
-  - **Performance (`2`)**: split view with CPU, Memory, Disk, Network, and GPU categories, high-resolution **Braille 2×4 charts** (with automatic fallback to quadrant blocks or ASCII on limited terminals), Y-axis labels, and per-core CPU bars.
-  - **System (`3`)**: hardware & OS summary, per-core utilization grid, memory & swap breakdown, thermal sensors, disk devices, network interfaces, and `blood-top` self-performance counters (sample latency µs, render latency µs).
-  - **Help (`4` or `?`)**: scannable keyboard and mouse reference.
-- **Safe process management**: Process Inspector modal (`Enter`) showing full sanitized command line and metadata, plus confirmation dialogs before `End Task` (`SIGTERM`) or `Force Kill` (`SIGKILL`), and one-key pause/resume (`SIGSTOP`/`SIGCONT`).
-- **Accessibility first**:
-  - 3 built-in themes: **Dark**, **Light**, and **High Contrast** (`T` to cycle, or `--theme dark|light|hc`), with graceful `Mono`/`C16`/`C256` fallback.
-  - Plain-English process states (`Running`, `Sleeping`, `Disk Wait`, `Stopped`, `Zombie`, `Idle`).
-  - Every external string (`name`, `cmdline`, `user`, `hostname`, devices, sensors) is rendered via `v.text_untrusted(...)` to prevent terminal escape injection.
-- **Full keyboard & mouse support**: clickable tabs, summary cards, column headers, filter toggles, modal buttons, table rows, and mouse-wheel scrolling.
+- **Processes (`1`)** keeps the selected PID in view across refreshes. Click a five-row summary card to open its chart, click a header to sort, or use `/` to filter by name, PID, user or command. A command preview follows the selected row. The summary hides below 22 rows. At 80×24 the table shows name, status, CPU, memory and PID.
+- **Performance (`2`)** shows CPU, memory, disk, network and GPU history. The category sidebar becomes a row of buttons below 90 columns. Framed charts use Braille dots, quadrant blocks or ASCII according to terminal capabilities.
+- **System (`3`)** shows hardware and OS details, per-core load, memory, swap, temperature bars, device and interface rates, and the monitor’s own sampling and rendering times.
+- **Help (`4` or `?`)** lists keyboard and mouse actions.
+
+Process states have symbols and plain-English labels. The inspector shows the sanitized command and metadata. End Task and Force Kill require confirmation. Pause and resume take effect immediately. External strings such as process and device names are displayed through `v.text_untrusted`.
 
 ## Performance vs `btop`
 
-Measured on Linux x86_64 (Arch Linux, Intel Core Ultra 9 288V, 8 logical cores, 361 processes / 1,047 threads, `120×36` PTY):
+Historical measurements before the appearance update, on Linux x86_64 (Arch Linux, Intel Core Ultra 9 288V, 8 logical cores, 361 processes / 1,047 threads, `120×36` PTY):
 
 | Metric | `blood-top` (`--opt 3 --lto thin`) | `/usr/bin/btop` |
 | --- | --- | --- |
@@ -68,11 +61,65 @@ BLOOD_TERM_GLYPHS=octant ./blood-top
 | Flag | Description |
 | --- | --- |
 | `-i, --interval MS` | Refresh interval in milliseconds (`250..5000`, default `1000`) |
-| `--theme MODE` | Initial theme: `dark`, `light`, or `hc` (High Contrast) |
+| `--theme MODE` | Set the base preset for this run. Defaults to `terminal` when unconfigured |
+| `--accent COLOR` | Override the accent for this run |
+| `--config PATH` | Load and save appearance settings at this path |
+| `--no-config` | Disable config reads and writes, including when `--config` is present |
 | `--once` | Collect two samples (150 ms apart), print a plain-text summary, and exit |
 | `--bench-samples N` | Benchmark `N` collector samples after 3 warmups and report min/avg/max µs + RSS |
 | `-V, --version` | Print version and exit |
 | `-h, --help` | Print help and keybindings and exit |
+
+## Colors and presets
+
+Press `T` to cycle through **Terminal → Dark → Light → High Contrast → Nord → Catppuccin → Gruvbox → Rose Pine**. Terminal uses ANSI accents and a reverse-video selection with a `▸` marker. The UI also supports 256-color, 16-color and monochrome terminals.
+
+The corresponding CLI and file names are `terminal`, `dark`, `light`, `hc`, `nord`, `catppuccin`, `gruvbox` and `rose-pine`. Aliases include `auto` for Terminal, `high-contrast` for High Contrast and `rosepine` for Rose Pine.
+
+```sh
+./blood-top --theme nord --accent '#ff6b6b'
+./blood-top --config ./work.conf --accent palette:208
+./blood-top --no-config --theme terminal
+```
+
+### Edit colors interactively
+
+Press **`C`** or click **[Colors]**. Changes preview immediately. Switching presets keeps your overrides. Closing the dialog keeps changes for this session. Only **Save** writes the active preset and overrides to disk, including any CLI values currently in use.
+
+| Action | Keyboard | Mouse |
+| --- | --- | --- |
+| Choose the preset or a slot | `↑` / `↓` or `k` / `j` | Click a preset or slot label |
+| Cycle a preset or color | `←` / `→` or `h` / `l` | Click a preset or a swatch |
+| Type a color | `e` or `Enter` on a slot | Click its value |
+| Apply or cancel an edit | `Enter` / `Esc` | |
+| Remove the selected override | `d` or `Backspace` | |
+| Reset to Terminal and clear overrides | `r` | Reset Terminal |
+| Save the current appearance | `s` | Save |
+| Close | `Esc` | Close or click outside |
+
+### Theme file
+
+The interactive UI uses `--config PATH` first, then `$XDG_CONFIG_HOME/blood-top/theme.conf` when that variable is nonempty, otherwise `~/.config/blood-top/theme.conf`. CLI theme and accent settings take precedence over the file. A missing file is fine. Save creates parent directories and rewrites the file with the active settings and standard comments.
+
+```ini
+# Example theme.conf
+theme = terminal
+accent = cyan
+surface = default
+selection_bg = palette:24
+selection_fg = bright-white
+chart_cpu = #4cc9f0
+chart_mem = magenta
+```
+
+Omit a slot to follow the preset. Use `default` to request the terminal’s native color explicitly. Other accepted values are `#RRGGBB` (either case), `palette:0` through `palette:255`, `ansi:0` through `ansi:15`, or a named ANSI color. Names are `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan` and `white`, each with an optional `bright-` prefix. Empty lines, lines starting with `#` and unknown keys are ignored. An invalid setting raises a brief warning and other valid settings still apply.
+
+| Group | Config keys |
+| --- | --- |
+| Interface | `accent`, `bg`, `surface`, `border`, `text`, `muted` |
+| Status | `ok`, `warn`, `danger` |
+| Selection | `selection_bg`, `selection_fg` |
+| Charts | `chart_cpu`, `chart_mem`, `chart_disk_r`, `chart_disk_w`, `chart_net_rx`, `chart_net_tx`, `chart_gpu` |
 
 ## Keyboard & Mouse Shortcuts
 
@@ -81,10 +128,11 @@ BLOOD_TERM_GLYPHS=octant ./blood-top
 | Global | `1`–`4` / `Tab` / `Shift+Tab` | Switch tabs (`Processes`, `Performance`, `System`, `Help`) |
 | Global | `Space` / `F5` | Pause updates / refresh immediately |
 | Global | `+` or `=` / `-` | Faster / slower refresh (`250`, `500`, `1000`, `2000`, `5000` ms) |
-| Global | `T` | Cycle theme (`Dark` → `Light` → `High Contrast`) |
-| Global | `?` | Toggle Help tab |
+| Global | `T` | Cycle the eight presets |
+| Global | `C` / click [Colors] | Open the live color editor |
+| Global | `?` | Open Help or return to Processes |
 | Global | `q` / `Ctrl+C` | Quit cleanly (restores terminal state) |
-| Processes | `/` | Focus live search box (`Esc` clears/exits) |
+| Processes | `/` | Focus live search. `Enter` keeps the filter and `Esc` clears it |
 | Processes | `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, mouse wheel | Move selection (PID-sticky across refreshes) |
 | Processes | `Enter` | Open Process Inspector modal |
 | Processes | `x` / `Delete` | End task (`SIGTERM`, confirmation dialog) |
@@ -92,6 +140,8 @@ BLOOD_TERM_GLYPHS=octant ./blood-top
 | Processes | `p` | Pause / resume selected process (`SIGSTOP` / `SIGCONT`) |
 | Processes | `s` / `S` or `R` | Cycle sort column / flip sort direction |
 | Processes | `t` / `u` / `K` | Toggle tree view / my processes / kernel threads |
+| Inspector | `Enter`, `Esc`, `q` | Close the inspector. `x`, `X` and `p` act on the inspected process |
+| Confirmation | `Enter` or `y` / `Esc` or `n` | Send the signal / cancel |
 | Performance | `↑`/`↓`, `j`/`k`, or `c`/`m`/`d`/`n`/`g` | Switch CPU / Memory / Disk / Network / GPU |
 
 ## Project Layout
@@ -112,9 +162,12 @@ src/
 │   └── sys_tests.blood
 ├── app/                   # Filtering, sorting, cycle-safe DFS tree, CLI parser, reducer
 │   ├── filter_sort.blood
+│   ├── theme_config.blood  # Color specs and theme file codec
+│   ├── colors.blood        # Live editing and keyboard navigation
 │   ├── reducer.blood
 │   └── app_tests.blood
-└── ui/                    # 3 accessible themes, Braille charts, Task Manager views
+└── ui/                    # 8 presets, Braille charts, Task Manager views
+    ├── colors.blood        # Appearance dialog
     ├── theme.blood
     ├── charts.blood
     ├── components.blood

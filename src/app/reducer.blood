@@ -37,10 +37,7 @@ pub fn new_state(uid: u32, opts: btop.model.CliOptions) -> btop.model.AppState {
         needs_sample: false
         pending_signal: .None
     }
-    let _ = parse_cli_args([])
-    let _ = handle_event(mut st, terminal.Event.None, b"", 0)
-    set_toast(mut st, .Info, "", 0, 0)
-    expire_toast(mut st, 0)
+    st.colors.slots[0] = opts.accent
     st
 }
 
@@ -195,6 +192,7 @@ priv fn confirm_signal_parts(st: btop.model.AppState) -> Option<(u32, i32, bool)
 }
 
 pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Action {
+    if !(msg is .FocusSearch) { st.search_focused = false }
     match msg {
         .SelectTab(tab) => {
             st.tab = tab
@@ -242,13 +240,53 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
             .Redraw
         },
         .CycleTheme => {
-            st.theme_mode = match st.theme_mode {
-                .Dark => .Light,
-                .Light => .HighContrast,
-                .HighContrast => .Dark,
+            st.theme_mode = cycle_preset(st.theme_mode, true)
+            .Redraw
+        }
+        .OpenColors => {
+            st.modal = .Colors
+            select_color(mut st, 0, false)
+            .Redraw
+        }
+        .SetPreset(mode) => {
+            st.theme_mode = mode
+            select_color(mut st, 0, false)
+            .Redraw
+        }
+        .SelectColor(row) => {
+            select_color(mut st, row, false)
+            .Redraw
+        }
+        .EditColor(row) => {
+            select_color(mut st, row, true)
+            .Redraw
+        }
+        .CycleColor { row, forward } => {
+            select_color(mut st, row, false)
+            if row == 0 {
+                st.theme_mode = cycle_preset(st.theme_mode, forward)
+            } else {
+                let i = st.editor.row - 1
+                st.colors.slots[i] = .Some(cycle_swatch(st.colors.slots[i], forward))
             }
             .Redraw
-        },
+        }
+        .ResetColor => {
+            if st.editor.row > 0 {
+                st.colors.slots[st.editor.row - 1] = .None
+            }
+            .Redraw
+        }
+        .ResetColors => {
+            st.theme_mode = .Terminal
+            select_color(mut st, 0, false)
+            st.colors = btop.model.ColorOverrides {}
+            .Redraw
+        }
+        .SaveColors => {
+            if apply_edit(mut st) { st.save_colors = true }
+            .Redraw
+        }
         .CycleRefresh => {
             st.refresh_ms = next_refresh_ms(st.refresh_ms)
             .Redraw
@@ -309,6 +347,7 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
             .Redraw
         },
         .CloseModal => {
+            if st.modal is .Colors { select_color(mut st, 0, false) }
             st.modal = .None
             .Redraw
         },
@@ -343,16 +382,23 @@ priv fn parse_u64_opt(s: str) -> Option<u64> {
     }
 }
 
-priv fn parse_theme_value(s: str) -> Option<btop.model.ThemeMode> {
-    if s == "dark" {
-        .Some(.Dark)
-    } else if s == "light" {
-        .Some(.Light)
-    } else if s == "hc" || s == "high-contrast" || s == "highcontrast" {
-        .Some(.HighContrast)
-    } else {
-        .None
+priv fn appearance_flag(mut opts: btop.model.CliOptions, flag: str, value: str) {
+    if flag == "--theme" {
+        if parse_theme_value(value) is .Some(mode) {
+            opts.theme = mode
+            opts.theme_explicit = true
+            return
+        }
+    } else if flag == "--accent" {
+        if parse_color(value) is .Some(c) {
+            opts.accent = .Some(c)
+            return
+        }
+    } else if !value.is_empty() {
+        opts.config_path = value.clone()
+        return
     }
+    opts.warning = "Missing or invalid value for $flag"
 }
 
 pub fn parse_cli_args(args: Vec<str>) -> btop.model.CliOptions {
@@ -363,7 +409,6 @@ pub fn parse_cli_args(args: Vec<str>) -> btop.model.CliOptions {
         let bench_eq: str = "--bench-samples="
         let interval_eq: str = "--interval="
         let short_i_eq: str = "-i="
-        let theme_eq: str = "--theme="
         if arg == "--help" || arg == "-h" {
             opts.show_help = true
         } else if arg == "--version" || arg == "-V" {
@@ -410,23 +455,18 @@ pub fn parse_cli_args(args: Vec<str>) -> btop.model.CliOptions {
                 .Some(v) => opts.interval_ms = v,
                 .None => {},
             }
-        } else if arg == "--theme" {
-            if i + 1 < args.len() {
-                let next = args[i + 1]
-                match parse_theme_value(next) {
-                    .Some(theme) => {
-                        opts.theme = theme
-                        i += 1
-                    },
-                    .None => {},
-                }
+        } else if arg == "--no-config" {
+            opts.no_config = true
+        } else if arg == "--theme" || arg == "--accent" || arg == "--config" {
+            if i + 1 < args.len() && !args[i + 1].starts_with("-") {
+                i += 1
+                appearance_flag(mut opts, arg, args[i])
+            } else {
+                appearance_flag(mut opts, arg, "")
             }
-        } else if arg.starts_with(theme_eq) {
-            let val: view str = arg[theme_eq.len()..]
-            match parse_theme_value(val) {
-                .Some(theme) => opts.theme = theme,
-                .None => {},
-            }
+        } else if arg.starts_with("--theme=") || arg.starts_with("--accent=") || arg.starts_with("--config=") {
+            let eq = arg.find("=") ?? 0
+            appearance_flag(mut opts, arg[..eq].clone(), arg[eq + 1..].clone())
         }
         i += 1
     }
@@ -672,6 +712,8 @@ priv fn handle_key_event(
     if kind != terminal.KEY_PRESS && kind != terminal.KEY_REPEAT {
         return .None
     }
+    if is_ctrl_c(code, mods, key, us_key) { return update_msg(mut st, .Quit) }
+    if st.modal is .Colors { return color_key(mut st, code, mods, kind) }
     if modal_is_confirm(st) {
         if enter_matches(code, mods)
             || chord_matches(code, mods, 'y', 0)
@@ -726,10 +768,10 @@ priv fn handle_key_event(
                 }
                 .Redraw
             },
-            .None => .None,
+            .None => .Redraw,
         }
     } else {
-        if is_ctrl_c(code, mods, key, us_key) || chord_matches(code, mods, 'q', 0) {
+        if chord_matches(code, mods, 'q', 0) {
             return update_msg(mut st, .Quit)
         }
         if chord_matches(code, mods, '1', 0) {
@@ -766,6 +808,9 @@ priv fn handle_key_event(
         if chord_matches(code, mods, '-', 0) {
             st.refresh_ms = slower_refresh_ms(st.refresh_ms)
             return .Redraw
+        }
+        if chord_matches(code, mods, 'C', 0) {
+            return update_msg(mut st, .OpenColors)
         }
         if chord_matches(code, mods, 'T', 0) {
             return update_msg(mut st, .CycleTheme)
@@ -805,7 +850,7 @@ priv fn handle_mouse_event(
     kind: u8,
     view_rows: u64,
 ) -> tui.Action {
-    if st.tab != .Processes {
+    if st.tab != .Processes || !(st.modal is .None) {
         return .None
     }
     if kind != terminal.MOUSE_SCROLL_UP && kind != terminal.MOUSE_SCROLL_DOWN {
@@ -829,7 +874,8 @@ pub fn handle_event(
             handle_key_event(mut st, code, mods, kind, key, us_key, view_rows)
         },
         .Paste { span } => {
-            if !st.search_focused {
+            let editing = st.modal is .Colors && st.editor.editing
+            if !editing && !st.search_focused {
                 return .None
             }
             let off = span.off.to_u64()
@@ -838,6 +884,11 @@ pub fn handle_event(
                 return .None
             }
             let pasted = std.text.from_utf8_lossy(raw[off..off + slen])
+            if editing {
+                let _ = st.editor.input.paste(pasted)
+                preview_edit(mut st)
+                return .Redraw
+            }
             let _ = st.search_input.paste(pasted)
             rebuild_visible(mut st)
             .Redraw
