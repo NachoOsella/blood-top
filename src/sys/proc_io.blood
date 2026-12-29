@@ -284,7 +284,6 @@ priv fn parse_pid_bytes(buf: [u8], from: u64, to: u64) -> Option<u32> {
     if from >= to || to > buf.len() {
         return Option<u32>.None
     }
-    let acc: u64 = 0
     loop (i: u64 = from, acc: u64 = 0) {
         if i >= to {
             if acc > 4_294_967_295 {
@@ -314,35 +313,6 @@ priv fn parse_pid_name(name: str) -> Option<u32> {
         return Option<u32>.None
     }
     parse_pid_bytes(b, 0, b.len())
-}
-
-/// Parses every numeric PID directly from raw linux_dirent64 records, zero allocations.
-priv fn scan_dirent_pids(buf: [u8], mut out: Vec<u32>) {
-    let limit = buf.len()
-    let off: u64 = 0
-    while off + 19 <= limit {
-        let reclen = std.bytes.load_u16_le(buf, off + 16).to_u64()
-        if reclen < 19 || off + reclen > limit {
-            break
-        }
-        let name_start = off + 19
-        let name_end = off + reclen
-        let p = name_start
-        while p < name_end && buf[p] != 0 {
-            p += 1
-        }
-        if p > name_start {
-            if parse_pid_bytes(buf, name_start, p) is .Some(pid) {
-                out.push(pid)
-            }
-        }
-        off += reclen
-    }
-}
-
-/// Clamps a u64 into u16.
-priv fn clamp_u16(v: u64) -> u16 {
-    if v > 65_535 { 65_535 } else { v.to_u16() }
 }
 
 /// Clamps a u64 into u32.

@@ -179,15 +179,9 @@ priv fn discover_gpu() -> GpuDesc needs { std.sys.Fs } {
                     best_num = num
                     out.available = true
                     out.name = gpu_label(vendor, driver)
-                    if has_busy {
-                        out.busy_path = busy_p
-                    }
-                    if has_used {
-                        out.vram_used_path = used_p
-                    }
-                    if has_total {
-                        out.vram_total_path = total_p
-                    }
+                    out.busy_path = if has_busy { busy_p } else { "" }
+                    out.vram_used_path = if has_used { used_p } else { "" }
+                    out.vram_total_path = if has_total { total_p } else { "" }
                     out.temp_path = temp_p
                 }
             }

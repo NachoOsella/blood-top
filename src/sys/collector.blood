@@ -30,6 +30,10 @@ pub fn LinuxCollector.open() -> LinuxCollector needs { std.sys.Fs } {
     } else {
         Map.new()
     }
+    let own_uid = self_uid()
+    if !passwd.contains(own_uid) {
+        let _ = passwd.insert(own_uid, "$own_uid")
+    }
     let cpu_buf = std.bytes.Bytes.with_capacity(32_768)
     let cpu_model: str = ""
     let cpu_freq_mhz: u32 = 0
@@ -44,12 +48,6 @@ pub fn LinuxCollector.open() -> LinuxCollector needs { std.sys.Fs } {
         disk_state: DiskState.new()
         net_state: NetState.new()
         procs: ProcTracker.new(move passwd)
-        fd_stat: open_persistent("/proc/stat")
-        fd_meminfo: open_persistent("/proc/meminfo")
-        fd_loadavg: open_persistent("/proc/loadavg")
-        fd_uptime: open_persistent("/proc/uptime")
-        fd_diskstats: open_persistent("/proc/diskstats")
-        fd_netdev: open_persistent("/proc/net/dev")
         scratch: std.bytes.Bytes.with_capacity(65_536)
         sensors: discover_sensors()
         gpu: discover_gpu()
@@ -59,6 +57,12 @@ pub fn LinuxCollector.open() -> LinuxCollector needs { std.sys.Fs } {
         cpu_freq_mhz
         last_ns: 0
         has_last: false
+        fd_stat: open_persistent("/proc/stat")
+        fd_meminfo: open_persistent("/proc/meminfo")
+        fd_loadavg: open_persistent("/proc/loadavg")
+        fd_uptime: open_persistent("/proc/uptime")
+        fd_diskstats: open_persistent("/proc/diskstats")
+        fd_netdev: open_persistent("/proc/net/dev")
     }
 }
 
