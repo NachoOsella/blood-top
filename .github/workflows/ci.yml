@@ -1,0 +1,83 @@
+# Checks, tests and builds blood-top on Arch Linux. When main has a new version
+# in package.blood, publishes the same binary as a GitHub release.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Without this the binary is tuned for the runner's CPU and may not start elsewhere.
+      BLOOD_CPU: generic
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed git curl clang lld shellcheck
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check versions
+        run: |
+          version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error file=package.blood::Invalid version: $version"; exit 1; }
+          grep -qF "const VERSION: str = \"$version\"" src/main.blood || { echo "::error file=src/main.blood::VERSION does not match package.blood ($version)"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install Blood
+        run: |
+          toolchain=$(sed -n 's/^    toolchain: "\(.*\)"/\1/p' package.blood)
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$toolchain/tools/install/install.sh" | sh -s -- --version "$toolchain"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: shellcheck install.sh
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - name: Build
+        run: |
+          mkdir dist
+          blood build btop.main -o dist/blood-top-linux-x86_64 --opt 3 --lto thin
+      - name: Smoke test
+        run: |
+          [[ $(dist/blood-top-linux-x86_64 --version) == *"$VERSION"* ]]
+          dist/blood-top-linux-x86_64 --once
+      - run: cd dist && sha256sum blood-top-linux-x86_64 > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blood-top-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: blood-top-linux-x86_64
+          path: dist
+      - name: Publish if the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
+          if [[ -n $(git ls-remote --tags origin "refs/tags/$tag") ]]; then
+            echo "$tag is already released; bump the version to publish a new one."
+            exit 0
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --generate-notes dist/*

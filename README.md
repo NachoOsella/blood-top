@@ -33,6 +33,16 @@ Historical measurements before the appearance update, on Linux x86_64 (Arch Linu
 - **Virtualized table rendering**: only visible rows (`visible_bounds`) are declared into the TUI tree per frame.
 - **Zero-copy reused ring buffers** (`HISTORY_CAP = 120`) for all charts.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/NachoOsella/blood-top/main/install.sh | bash
+```
+
+This installs the latest release in `~/.local/bin/blood-top` after checking its SHA-256, without sudo. Run it again to update. Set `BLOOD_TOP_BIN_DIR` to use another folder. The binary is built on Arch Linux for x86_64.
+
+To publish a release, bump the version in `package.blood` and `src/main.blood` and push to `main`. CI does the rest.
+
 ## Build & Run
 
 Requires [Blood](https://github.com/anomalyco/blood) `0.0.25` and Clang 16+ (plus `ld.lld` if using `--lto thin`).
