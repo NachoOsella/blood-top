@@ -515,11 +515,11 @@ test "update_msg tabs, toggles, pause, theme, refresh, modals, quit" {
     assert st.needs_sample
 
     let _ = update_msg(mut st, .CycleTheme)
-    assert st.theme_mode == .Dark
+    assert st.theme_mode == .GruvboxMaterial
     let _ = update_msg(mut st, .CycleTheme)
-    assert st.theme_mode == .Light
+    assert st.theme_mode == .CatppuccinMocha
     let _ = update_msg(mut st, .CycleTheme)
-    assert st.theme_mode == .HighContrast
+    assert st.theme_mode == .TokyoNight
 
     assert st.refresh_ms == 1000
     let _ = update_msg(mut st, .CycleRefresh)
@@ -805,7 +805,7 @@ test "handle_event global shortcuts" {
 
     let st6 = new_state(1000, btop.model.CliOptions {})
     let _ = handle_event(mut st6, press('T'), b"", 10)
-    assert st6.theme_mode == .Dark
+    assert st6.theme_mode == .GruvboxMaterial
     let _ = handle_event(mut st6, press('?'), b"", 10)
     assert st6.tab == .Help
     let _ = handle_event(mut st6, press('?'), b"", 10)
@@ -1003,6 +1003,28 @@ test "theme config handles unknown keys, malformed lines, whitespace and all slo
     }
 }
 
+test "every documented preset name and alias resolves" {
+    let names: Vec<(str, btop.model.ThemeMode)> = [
+        ("terminal", .Terminal), ("auto", .Terminal),
+        ("gruvbox-material", .GruvboxMaterial), ("gruvbox-material-dark-hard", .GruvboxMaterial), ("gruvbox", .GruvboxMaterial),
+        ("catppuccin", .CatppuccinMocha), ("catppuccin-mocha", .CatppuccinMocha),
+        ("tokyo-night", .TokyoNight), ("tokyonight", .TokyoNight),
+        ("kanagawa", .KanagawaWave), ("kanagawa-wave", .KanagawaWave),
+        ("rose-pine", .RosePine), ("rosepine", .RosePine), ("nord", .Nord),
+        ("everforest", .EverforestDark), ("everforest-dark-hard", .EverforestDark),
+        ("one-dark", .OneDarkPro), ("onedark", .OneDarkPro), ("dracula", .Dracula),
+        ("solarized-dark", .SolarizedDark), ("solarized", .SolarizedDark),
+        ("dark", .Dark), ("light", .Light), ("hc", .HighContrast), ("high-contrast", .HighContrast),
+        ("Gruvbox_Material", .GruvboxMaterial),
+    ]
+    for (name, mode) in names {
+        let opts = parse_cli_args(["--theme", name.clone()])
+        assert opts.theme_explicit && opts.theme == mode && opts.warning.is_empty()
+        assert parse_config("theme = $name").mode == mode
+    }
+    assert parse_theme_value("gruvbx").is_none()
+}
+
 test "appearance CLI flags distinguish explicit terminal from an absent preset" {
     assert !parse_cli_args([]).theme_explicit
     for name in ["auto", "terminal", "high-contrast", "rosepine", "rose-pine", "catppuccin", "gruvbox"] {
@@ -1032,7 +1054,7 @@ test "colors previews typed values, validates, cancels, applies and queues save"
     color_press(mut st, 'C')
     assert st.modal is .Colors && st.editor.row == 0
     color_press(mut st, terminal.KEY_LEFT)
-    assert st.theme_mode == .RosePine
+    assert st.theme_mode == .HighContrast
     color_press(mut st, 'l')
     assert st.theme_mode == .Terminal
     color_press(mut st, terminal.KEY_DOWN)

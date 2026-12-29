@@ -5,7 +5,7 @@ pub fn theme_for(mode: btop.model.ThemeMode, depth: terminal.ColorDepth, colors:
     build_theme(mode, depth, colors)
 }
 
-/// Paints every visible Braille chart canvas for the current application state.
+/// Paints every visible chart canvas for the current application state.
 pub fn paint_canvases(
     d: tui.engine.Decl,
     l: tui.engine.Laid,
@@ -31,19 +31,18 @@ priv fn draw_impl(st: btop.model.AppState, mut v: tui.View<btop.model.Msg>, move
     let mode = st.theme_mode;
     let _ = v.swap_theme(themed);
     let pal = resolved_palette(mode, depth, st.colors);
-    let show_summary = st.tab == btop.model.Tab.Processes && rows >= 22;
     let has_toast = toast_above_footer(st)
-    let summary_h: u64 = if show_summary { 5u64 } else { 0u64 };
+    let summary_h: u64 = if st.tab == .Processes { summary_height(rows) } else { 0 }
     let toast_h: u64 = if has_toast { 1u64 } else { 0u64 };
     let content_h = ui_sub_sat(rows, 1u64 + summary_h + toast_h + 1u64);
     let view_rows = process_rows(st, rows)
     let tab = st.tab;
     v.col_keyed("app_root", width: .Fill, height: .Fill, background: pal.base) { v =>
         ui_draw_top_bar(mut v, st, pal, cols)
-        if show_summary {
+        if summary_h > 0 {
             ui_draw_summary_strip(mut v, st, pal)
         }
-        v.col_keyed("content", width: .Fill, height: .Fill, gap: 0) { v =>
+        v.col_keyed("content", width: .Fill, height: .Fill, padding: .x(page_margin(cols))) { v =>
             match tab {
                 .Processes => ui_draw_processes(mut v, st, pal, cols, view_rows),
                 .Performance => ui_draw_performance(mut v, st, pal, content_h, cols),
@@ -53,7 +52,7 @@ priv fn draw_impl(st: btop.model.AppState, mut v: tui.View<btop.model.Msg>, move
         }
         if st.toast.is_some() { ui_draw_toast(mut v, st) }
         if st.toast.is_none() || has_toast {
-            ui_draw_footer(mut v, st)
+            ui_draw_footer(mut v, st, pal)
         }
         ui_draw_modals(mut v, st, pal)
     }
@@ -63,8 +62,22 @@ priv fn toast_above_footer(st: btop.model.AppState) -> bool {
     st.toast.is_some() && !(st.modal is .Colors)
 }
 
-/// Two chrome rows, filter, headers and selected command. Summary and toast are optional.
+/// The process table keeps its frame and rules unless the terminal is very short.
+priv fn process_frame(rows: u64) -> bool {
+    rows >= 14
+}
+
+/// Whether there is room for a rule between the toolbar and the column headers.
+priv fn process_tool_rule(rows: u64) -> bool {
+    rows >= 30
+}
+
+/// Rows left for processes after the top bar, footer, summary, toast, toolbar, column headers,
+/// detail strip and, when framed, the borders and inner rules.
 pub fn process_rows(st: btop.model.AppState, rows: u64) -> u64 {
-    let fixed: u64 = if rows >= 22 { 10 } else { 5 }
-    ui_sub_sat(rows, fixed + if toast_above_footer(st) { 1 } else { 0 })
+    let fixed: u64 = 5 + summary_height(rows)
+    if process_frame(rows) { fixed += 4 }
+    if process_tool_rule(rows) { fixed += 1 }
+    if toast_above_footer(st) { fixed += 1 }
+    ui_sub_sat(rows, fixed)
 }

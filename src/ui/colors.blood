@@ -13,20 +13,30 @@ priv fn dialog_action(mut v: tui.View<btop.model.Msg>, key: str, label: str, msg
     }
 }
 
-priv fn preset_chips(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
-    for group in 0..2 {
-        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
-            for col in 0..4 {
-                let i = group * 4 + col
+/// Presets as a four-column grid. Each one previews its own accent, or its marker when active.
+priv fn preset_grid(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let n = btop.model.PRESETS.len()
+    // Marker plus the longest label in each column.
+    let widths: [u16; 4] = [15, 18, 18, 17]
+    for row in 0..(n + 3) / 4 {
+        v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+            for i in row * 4..row * 4 + 4 {
+                if i >= n {
+                    v.spacer(.fixed(widths[i % 4]), .fixed(1))
+                    continue
+                }
                 let mode = btop.model.PRESETS[i]
                 let active = mode == st.theme_mode
-                let label = if mode == .HighContrast { "High Contrast" } else { theme_label(mode) }
+                let focus: u16 = if active && st.editor.row == 0 { ui.tokens.ATTR_REVERSE } else { 0 }
+                let strong: u16 = if active { ui.tokens.ATTR_BOLD | focus } else { 0 }
+                let swatch = palette_for(mode, pal.depth).accent
                 v.indexed(i) { v =>
-                    v.box_keyed("preset", width: .FillWeight(1), height: .fixed(1)) { v =>
+                    v.box_keyed("preset", width: .fixed(widths[i % 4]), height: .fixed(1)) { v =>
                         v.on_click(btop.model.Msg.SetPreset(mode))
-                        v.text(if active { "▸ $label" } else { "  $label" },
-                            width: .Fill, foreground: if active { pal.accent } else { pal.text },
-                            bold: active, reverse: active && st.editor.row == 0)
+                        v.rich(width: .Fill, height: .fixed(1)) { v =>
+                            v.span(if active { "▸ " } else { "■ " }, foreground: if active { pal.accent } else { swatch }, attributes: strong)
+                            v.span(theme_label(mode), foreground: if active { pal.accent } else { pal.text }, attributes: strong)
+                        }
                     }
                 }
             }
@@ -50,7 +60,7 @@ priv fn color_slot(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal
             }
             v.box_keyed("value", width: .fixed(14), height: .fixed(1)) { v =>
                 v.on_click(btop.model.Msg.EditColor(row))
-                v.text(btop.app.color_spec(color), width: .Fill, foreground: pal.quiet, bold: st.colors.slots[i].is_some())
+                v.text(btop.app.color_spec(color), width: .Fill, foreground: pal.quiet, attributes: pal.quiet_attr, bold: st.colors.slots[i].is_some())
             }
         }
     }
@@ -61,27 +71,26 @@ priv fn ui_colors_modal(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState
     let editing = st.editor.editing
     let invalid = st.editor.invalid
     let row = st.editor.row
-    tui.kit.modal(mut v, "colors", "Colors", width: .fixed(74), height: .fixed(22), padding: .x(2)) { v =>
+    tui.kit.modal(mut v, "colors", "Colors", width: .fixed(78), height: .fixed(22), padding: .x(1)) { v =>
         v.on_backdrop_click(btop.model.Msg.CloseModal)
-        preset_chips(mut v, st, pal)
-        v.spacer(.Fill, .fixed(1))
+        preset_grid(mut v, st, pal)
+        v.divider(foreground: pal.border)
         for i in 0..9 {
-            v.row(width: .Fill, height: .fixed(1), gap: 3) { v =>
+            v.row(width: .Fill, height: .fixed(1), gap: 4) { v =>
                 color_slot(mut v, st, pal, original, i)
                 color_slot(mut v, st, pal, original, i + 9)
             }
         }
-        v.spacer(.Fill, .Fill)
         if editing {
             v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
                 v.text(SLOT_LABELS[row - 1], foreground: pal.title, bold: true)
                 editor_input(mut v, "spec", st.editor.input, "Type a color", 32, pal)
                 if invalid { v.text("Invalid color", foreground: pal.danger, bold: true) }
             }
-            v.text("Try #ff6b6b, palette:208, ansi:6, magenta or default", foreground: pal.quiet)
+            v.text("Try #ff6b6b, palette:208, ansi:6, magenta or default", foreground: pal.quiet, attributes: pal.quiet_attr)
         } else {
             v.text("↑↓ Select   ←→ Cycle   Enter Edit   d Clear override", foreground: pal.text)
-            v.text("Bold values override the preset. Click a swatch to cycle.", foreground: pal.quiet)
+            v.text("Bold values override the preset. Click a swatch to cycle.", foreground: pal.quiet, attributes: pal.quiet_attr)
         }
         v.divider(foreground: pal.border)
         v.row(width: .Fill, height: .fixed(1), gap: 2, justify: .End) { v =>

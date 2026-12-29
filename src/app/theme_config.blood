@@ -9,24 +9,41 @@ priv const ANSI_NAMES: [str; 16] = [
 priv fn preset_name(mode: btop.model.ThemeMode) -> str {
     match mode {
         .Terminal => "terminal"
+        .GruvboxMaterial => "gruvbox-material"
+        .CatppuccinMocha => "catppuccin-mocha"
+        .TokyoNight => "tokyo-night"
+        .KanagawaWave => "kanagawa-wave"
+        .RosePine => "rose-pine"
+        .Nord => "nord"
+        .EverforestDark => "everforest-dark-hard"
+        .OneDarkPro => "one-dark"
+        .Dracula => "dracula"
+        .SolarizedDark => "solarized-dark"
         .Dark => "dark"
         .Light => "light"
         .HighContrast => "hc"
-        .Nord => "nord"
-        .Catppuccin => "catppuccin"
-        .Gruvbox => "gruvbox"
-        .RosePine => "rose-pine"
     }
 }
 
+/// Accepts canonical preset names plus common spellings. Case and `_` do not matter.
 priv fn parse_theme_value(s: str) -> Option<btop.model.ThemeMode> {
-    if s == "auto" { return .Some(.Terminal) }
-    if s == "high-contrast" || s == "highcontrast" { return .Some(.HighContrast) }
-    if s == "rosepine" { return .Some(.RosePine) }
+    let key = std.text.ascii_lower_str(s).replace("_", "-")
     for mode in btop.model.PRESETS {
-        if s == preset_name(mode) { return .Some(mode) }
+        if key == preset_name(mode) { return .Some(mode) }
     }
-    .None
+    match key {
+        "auto" | "default" => .Some(.Terminal)
+        "gruvbox" | "gruvbox-material-dark-hard" | "gruvbox-material-dark" | "gruvboxmaterial" => .Some(.GruvboxMaterial)
+        "catppuccin" | "mocha" | "catppuccinmocha" => .Some(.CatppuccinMocha)
+        "tokyonight" => .Some(.TokyoNight)
+        "kanagawa" | "kanagawawave" => .Some(.KanagawaWave)
+        "rosepine" => .Some(.RosePine)
+        "everforest" | "everforest-dark" | "everforestdark" => .Some(.EverforestDark)
+        "onedark" | "one-dark-pro" | "onedarkpro" => .Some(.OneDarkPro)
+        "solarized" | "solarizeddark" => .Some(.SolarizedDark)
+        "high-contrast" | "highcontrast" => .Some(.HighContrast)
+        _ => .None
+    }
 }
 
 pub fn parse_color(s: str) -> Option<tui.Color> {
