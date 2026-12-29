@@ -93,7 +93,7 @@ pub struct CpuSnapshot {
 }
 
 /// Memory and swap snapshot (in KiB).
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct MemSnapshot {
     pub total_kib: u64 = 0
     pub used_kib: u64 = 0
@@ -295,6 +295,7 @@ pub struct Toast {
 }
 
 /// Active modal dialog state.
+@derive(Copy)
 pub enum ModalKind {
     None
     Inspect { pid: u32 }
@@ -357,6 +358,7 @@ pub fn HistoryState.new(cap: u64 = HISTORY_CAP) -> HistoryState {
 }
 
 /// Parsed command-line flags.
+@derive(Copy)
 pub struct CliOptions {
     pub show_help: bool = false
     pub show_version: bool = false

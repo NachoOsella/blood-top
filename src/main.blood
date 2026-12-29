@@ -1,11 +1,370 @@
 namespace btop
 
-pub fn main() -> u8 needs { std.sys.Fs } {
+const VERSION: str = "0.1.0"
+const NS_PER_MS: u64 = 1_000_000
+const TOAST_TTL_NS: u64 = 4_000_000_000
+const ONCE_SAMPLE_DELAY_MS: i64 = 150
+const BENCH_WARMUP_SAMPLES: u64 = 3
+const ONCE_TOP_PROCS: u64 = 10
+
+priv fn write_out_quiet(s: str) -> bool needs { std.sys.Stdio } {
+    (try std.sys.Stdio.write_out(s)).is_ok()
+}
+
+priv fn help_text() -> str {
+    let text = """
+    blood-top 0.1.0 — fast, accessible Task-Manager TUI for Linux
+
+    Usage: blood-top [OPTIONS]
+
+    Options:
+      -i, --interval MS       Refresh interval in milliseconds (250..5000, default 1000)
+          --theme MODE        Color theme: dark, light, or hc (high contrast)
+          --once              Collect two samples (150ms apart), print summary, and exit
+          --bench-samples N   Benchmark N collector samples after 3 warmups and exit
+      -V, --version           Show version and exit
+      -h, --help              Show this help and exit
+
+    Keybindings:
+      1-4 / Tab / Shift-Tab   Switch tabs (Processes, Performance, System, Help)
+      /                       Search processes by name, PID, user, or command
+      Arrows / j / k / PgUp   Navigate process table or Performance categories
+      Enter                   Inspect selected process
+      x / Delete              End task (SIGTERM, with confirmation)
+      X                       Force kill (SIGKILL, with confirmation)
+      p                       Pause / resume selected process (SIGSTOP / SIGCONT)
+      s / S / R               Cycle sort column / flip sort direction
+      t / u / K               Toggle tree view / my processes / kernel threads
+      Space / F5              Pause updates / refresh now
+      + / -                   Faster / slower refresh interval
+      T                       Cycle theme (Dark -> Light -> High Contrast)
+      ?                       Toggle Help tab
+      q / Ctrl-C              Quit
+    """
+    text.push("\n")
+    text
+}
+
+priv fn run_once(opts: btop.model.CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let collector = btop.sys.LinuxCollector.open()
+    let _warm = collector.sample()
+    std.sys.Clock.sleep(std.time.millis(ONCE_SAMPLE_DELAY_MS))
     let snap = collector.sample()
     btop.sys.LinuxCollector.close(move collector)
-    let st = btop.app.new_state(0, btop.model.CliOptions {})
+
+    let uid = btop.sys.self_uid()
+    let st = btop.app.new_state(uid, opts)
     btop.app.apply_snapshot(mut st, move snap)
-    let _ = btop.app.current_process_rows(st)
-    0
+
+    let s = st.snapshot
+    let out: str = "blood-top $VERSION"
+    if !s.hostname.is_empty() {
+        out.push("  host: ${s.hostname}")
+    }
+    out.push("  up: ${btop.util.fmt_duration(s.uptime_secs)}")
+    out.push("  sample: ${s.sample_us} us\n")
+
+    let cpu_pct = btop.util.fmt_permille(st.history.cpu_total.latest().to_u32())
+    let load1 = btop.util.fmt_load_x100(s.cpu.load1_x100)
+    let load5 = btop.util.fmt_load_x100(s.cpu.load5_x100)
+    let load15 = btop.util.fmt_load_x100(s.cpu.load15_x100)
+    out.push("CPU: $cpu_pct (${s.cpu.cores.len()} cores, load $load1 $load5 $load15)\n")
+
+    let mem_used = btop.util.fmt_kib(s.mem.used_kib)
+    let mem_total = btop.util.fmt_kib(s.mem.total_kib)
+    let mem_pct = btop.util.fmt_permille(s.mem.used_permille.to_u32())
+    out.push("MEM: $mem_used / $mem_total ($mem_pct)")
+    if s.mem.swap_total_kib > 0 {
+        let sw_used = btop.util.fmt_kib(s.mem.swap_used_kib)
+        let sw_total = btop.util.fmt_kib(s.mem.swap_total_kib)
+        out.push("  SWAP: $sw_used / $sw_total")
+    }
+    out.push("\n")
+
+    let dr = btop.util.fmt_rate(s.disk.total_read_bps)
+    let dw = btop.util.fmt_rate(s.disk.total_write_bps)
+    let rx = btop.util.fmt_rate(s.net.total_rx_bps)
+    let tx = btop.util.fmt_rate(s.net.total_tx_bps)
+    out.push("DISK: R $dr  W $dw   NET: RX $rx  TX $tx\n")
+    out.push("PROCS: ${s.total_procs} total, ${s.running_procs} running, ${s.total_threads} threads\n\n")
+    out.push("   PID  CPU%     MEM    TIME  STATE       NAME\n")
+
+    let vis = st.visible_indices
+    let count = std.num.min(btop.app.current_process_rows(st), ONCE_TOP_PROCS)
+    for i in 0..count {
+        let p = s.procs[vis[i]]
+        let pid_s = btop.util.pad_left("${p.pid}", 6)
+        let pcpu = btop.util.pad_left(btop.util.fmt_permille(p.cpu_permille), 6)
+        let pmem = btop.util.pad_left(btop.util.fmt_kib(p.rss_kib), 8)
+        let ptime = btop.util.pad_left(btop.util.fmt_cpu_time(p.cpu_time_secs), 7)
+        let pstate = btop.model.ProcState.label(p.state)
+        out.push("$pid_s $pcpu $pmem $ptime  $pstate  ${p.name}\n")
+    }
+
+    if write_out_quiet(out) { 0 } else { 1 }
+}
+
+priv fn run_bench(count: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let collector = btop.sys.LinuxCollector.open()
+    for _ in 0..BENCH_WARMUP_SAMPLES {
+        let _w = collector.sample()
+    }
+    let min_us: u64 = std.u64.MAX
+    let max_us: u64 = 0
+    let sum_us: u64 = 0
+    let last_procs: u64 = 0
+    for _ in 0..count {
+        let t0 = std.perf.now_ns()
+        let snap = collector.sample()
+        let t1 = std.perf.now_ns()
+        let dt_us: u64 = if t1 >= t0 { (t1 - t0) / 1000 } else { 0 }
+        if dt_us < min_us { min_us = dt_us }
+        if dt_us > max_us { max_us = dt_us }
+        sum_us += dt_us
+        last_procs = snap.procs.len()
+    }
+    btop.sys.LinuxCollector.close(move collector)
+
+    let avg_us = sum_us / count
+    let rss_kib: u64 = match std.perf.rss_bytes() {
+        .Some(b) => b / 1024
+        .None => 0
+    }
+    let line = "samples=$count min_us=$min_us avg_us=$avg_us max_us=$max_us procs=$last_procs rss_kib=$rss_kib\n"
+    if write_out_quiet(line) { 0 } else { 1 }
+}
+
+priv fn estimate_view_rows(rows: u16) -> u64 {
+    let r = rows.to_u64()
+    if r >= 20 {
+        if r > 12 { r - 12 } else { 1 }
+    } else if r > 5 {
+        r - 5
+    } else {
+        1
+    }
+}
+
+priv fn dispatch_signal(mut st: btop.model.AppState, now_ns: u64) needs { std.sys.Process } {
+    let ps_opt = std.mem.take(mut st.pending_signal)
+    let .Some(ps) = ps_opt else { return }
+    let ok = try {
+        std.sys.Process.kill(ps.pid.to_u64(), ps.sig)?
+        true
+    } catch {
+        err => {
+            let msg = if err.code == std.os.EPERM {
+                "Permission denied sending ${ps.label} to PID ${ps.pid}"
+            } else if err.code == std.os.ESRCH {
+                "Process ${ps.pid} already exited"
+            } else {
+                "Failed ${ps.label} on PID ${ps.pid}: ${err.message()}"
+            }
+            btop.app.set_toast(mut st, .Danger, msg, now_ns, TOAST_TTL_NS)
+            false
+        }
+    }
+    if ok {
+        btop.app.set_toast(mut st, .Ok, "Sent ${ps.label} to PID ${ps.pid}", now_ns, TOAST_TTL_NS)
+    }
+    st.needs_sample = true
+}
+
+priv fn min_positive(a: u64, b: u64) -> u64 {
+    if a == 0 { b }
+    else if b == 0 { a }
+    else if a < b { a }
+    else { b }
+}
+
+priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
+    std.sys.Fs
+    std.sys.Env
+    std.sys.Stdio
+    std.sys.Process
+    terminal.HostSys
+    terminal.TermWakeCtlSys
+    std.os.Libc
+    std.os.ExitCleanup
+} {
+    let cfg = tui.RunConfig {
+        alt_screen: true
+        mouse: true
+        kitty: true
+        probes: true
+        tick_ms: 0
+        title: "blood-top"
+        init_cap: 512
+    }
+    let h = tui.open_host(cfg)
+    if !h.is_tty() {
+        std.sys.Stdio.eprintln("blood-top: interactive mode requires a TTY (use --once or --bench-samples for non-interactive output)")
+        let _ = terminal.Host.close(move h)
+        return 1
+    }
+
+    let wch = terminal.WakeChannel.open()
+    let collector = btop.sys.LinuxCollector.open()
+    defer btop.sys.LinuxCollector.close(move collector)
+
+    let uid = btop.sys.self_uid()
+    let st = btop.app.new_state(uid, opts)
+    let snap0 = collector.sample()
+    btop.app.apply_snapshot(mut st, move snap0)
+
+    let caps = terminal.caps_from_env()
+    let ws = h.size()
+    let init_cols: u16 = if ws.ws_col > 0 { ws.ws_col } else { 120 }
+    let init_rows: u16 = if ws.ws_row > 0 { ws.ws_row } else { 36 }
+    let rt = tui.Runtime.new<btop.model.Msg>(init_cols, init_rows, .Dark, caps, cfg)
+    if ws.ws_col > 0 && ws.ws_row > 0 {
+        rt.note_host_size(ws)
+    }
+    rt.set_theme(btop.ui.theme_for(st.theme_mode, rt.caps.color))
+    let last_theme = st.theme_mode
+
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = Vec.with_capacity(64)
+    let empty_bytes: [u8; 0] = []
+    let next_sample_ns = h.now() + st.refresh_ms * NS_PER_MS
+    let status: u8 = 0
+
+    while !st.quit && h.is_tty() {
+        let now = h.now()
+        btop.app.expire_toast(mut st, now)
+
+        if st.pending_signal.is_some() {
+            dispatch_signal(mut st, now)
+            rt.mark_dirty()
+        }
+
+        if (!st.paused && now >= next_sample_ns) || st.needs_sample {
+            let snap = collector.sample()
+            btop.app.apply_snapshot(mut st, move snap)
+            st.needs_sample = false
+            next_sample_ns = h.now() + st.refresh_ms * NS_PER_MS
+            rt.mark_dirty()
+        }
+
+        if st.theme_mode != last_theme {
+            rt.set_theme(btop.ui.theme_for(st.theme_mode, rt.caps.color))
+            last_theme = st.theme_mode
+            rt.mark_dirty()
+        }
+
+        if rt.modes.want != 0 {
+            if !h.apply(mut rt.modes) {
+                status = 1
+                break
+            }
+        }
+
+        if rt.is_dirty() {
+            let color_depth = rt.caps.color
+            let theme_mode = st.theme_mode
+            let t0 = std.perf.now_ns()
+            rt.paint_with_canvas(
+                now,
+                { mut v => btop.ui.draw(mut st, mut v) },
+                { _d, _l, mut _g => () },
+            )
+            if st.modal is .None {
+                btop.ui.paint_canvases(rt.view.decl, rt.laid, st, theme_mode, color_depth, mut rt.grid)
+            }
+            let _ = rt.commit()
+            let t1 = std.perf.now_ns()
+            st.last_render_us = if t1 >= t0 { (t1 - t0) / 1000 } else { 0 }
+            if !rt.flush(mut h) {
+                status = 1
+                break
+            }
+        }
+
+        let toast_dl: u64 = match st.toast {
+            .Some(t) => t.expires_ns
+            .None => 0
+        }
+        let sample_dl: u64 = if !st.paused { next_sample_ns } else { 0 }
+        let wait_base = min_positive(sample_dl, toast_dl)
+        let deadline = rt.keys.wait_deadline(wait_base)
+        rt.compact_rx()
+        let ready = rt.poll_host(mut h, wch, deadline, mut scratch)
+        if ready < 0 {
+            status = 1
+            break
+        }
+        if (ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 {
+            rt.mark_dirty()
+        }
+        let has_input = (ready & terminal.WAIT_INPUT) != 0 || rt.rx.len() > 0
+        let key_timeout = ready == 0 && rt.keys.deadline != 0
+        if has_input || key_timeout {
+            let ev_now = h.now()
+            events.clear()
+            rt.step_host_bytes(empty_bytes, false, ev_now, mut events)
+            h.sync_input_deadline(rt.keys.deadline)
+            let view_rows = estimate_view_rows(rt.rows)
+            for ev in events {
+                if ev is terminal.Event.Resize { .. } {
+                    rt.mark_dirty()
+                }
+                let routed = rt.route_event(ev)
+                if routed is .Some(ix) {
+                    if rt.msg_at(ix) is .Some(msg) {
+                        match btop.app.update_msg(mut st, msg) {
+                            .Quit => {
+                                st.quit = true
+                                break
+                            }
+                            .Redraw => rt.mark_dirty()
+                            .None => ()
+                        }
+                    }
+                } else {
+                    match btop.app.handle_event(mut st, ev, rt.rx.view_of(), view_rows) {
+                        .Quit => {
+                            st.quit = true
+                            break
+                        }
+                        .Redraw => rt.mark_dirty()
+                        .None => ()
+                    }
+                }
+            }
+        }
+    }
+
+    terminal.WakeChannel.close(move wch)
+    let hc = terminal.Host.close(move h)
+    if hc != 0 { 1 } else { status }
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Fs
+    std.sys.Env
+    std.sys.Stdio
+    std.sys.Clock
+    std.sys.Process
+} {
+    let opts = btop.app.parse_cli_args(std.os.args())
+    if opts.show_help {
+        return if write_out_quiet(help_text()) { 0 } else { 1 }
+    }
+    if opts.show_version {
+        return if write_out_quiet("blood-top $VERSION\n") { 0 } else { 1 }
+    }
+    if opts.bench_samples > 0 {
+        return run_bench(opts.bench_samples)
+    }
+    if opts.once {
+        return run_once(opts)
+    }
+    provide {
+        terminal.HostSys
+        terminal.TermWakeCtlSys
+        std.os.Libc
+        std.os.ExitCleanup
+    } {
+        run_tui(opts)
+    }
 }

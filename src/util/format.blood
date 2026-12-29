@@ -138,12 +138,12 @@ pub fn ascii_lower_contains(haystack: str, needle: str) -> bool {
     if nlen > hlen { return false }
     let limit = hlen - nlen + 1
     for i in 0..limit {
-        let ok = true
-        for j in 0..nlen {
+        let ok = for j in 0..nlen {
             if ascii_lower_byte(hb[i + j]) != ascii_lower_byte(nb[j]) {
-                ok = false
-                break
+                break false
             }
+        } else {
+            true
         }
         if ok { return true }
     }
