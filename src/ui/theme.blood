@@ -1,0 +1,425 @@
+namespace btop.ui
+
+/// Accessible semantic color palette resolved for one theme and terminal color depth.
+pub struct Palette {
+    pub mode: btop.model.ThemeMode
+    pub depth: terminal.ColorDepth
+    pub high_contrast: bool
+    pub sunken: tui.Color
+    pub base: tui.Color
+    pub raised: tui.Color
+    pub overlay: tui.Color
+    pub selected: tui.Color
+    pub text: tui.Color
+    pub title: tui.Color
+    pub quiet: tui.Color
+    pub faint: tui.Color
+    pub accent: tui.Color
+    pub link: tui.Color
+    pub ok: tui.Color
+    pub warn: tui.Color
+    pub danger: tui.Color
+    pub border: tui.Color
+    pub border_focus: tui.Color
+    pub track: tui.Color
+    pub chart_fill: tui.Color
+    pub chart_cpu: tui.Color
+    pub chart_mem: tui.Color
+    pub chart_disk_r: tui.Color
+    pub chart_disk_w: tui.Color
+    pub chart_net_rx: tui.Color
+    pub chart_net_tx: tui.Color
+    pub chart_gpu: tui.Color
+    pub selection_fg: tui.Color
+}
+
+/// Returns the compact human-readable label for a theme mode.
+priv fn theme_label(mode: btop.model.ThemeMode) -> str {
+    match mode {
+        .Dark => "Dark"
+        .Light => "Light"
+        .HighContrast => "HC"
+    }
+}
+
+/// Resolves the semantic palette for `(mode, depth)`, degrading cleanly to 256, 16, or mono.
+priv fn palette_for(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> Palette {
+    match depth {
+        .Truecolor => palette_truecolor(mode, depth)
+        .C256 => palette_c256(mode, depth)
+        .C16 => palette_c16(mode, depth)
+        .Mono => palette_mono(mode, depth)
+    }
+}
+
+/// Green / amber / red threshold color for a permille utilization value.
+priv fn usage_color(permille: u16, pal: Palette) -> tui.Color {
+    if permille >= 850u16 {
+        pal.danger
+    } else if permille >= 600u16 {
+        pal.warn
+    } else {
+        pal.ok
+    }
+}
+
+priv fn is_hc_mode(mode: btop.model.ThemeMode) -> bool {
+    match mode {
+        .HighContrast => true
+        _ => false
+    }
+}
+
+priv fn palette_truecolor(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> Palette {
+    let hc = is_hc_mode(mode);
+    match mode {
+        .Light => Palette {
+            mode
+            depth
+            high_contrast: false
+            sunken: tui.Color.hex(0xeaeef3u32)
+            base: tui.Color.hex(0xf6f8fau32)
+            raised: tui.Color.hex(0xffffffu32)
+            overlay: tui.Color.hex(0xffffffu32)
+            selected: tui.Color.hex(0xd6e6ffu32)
+            text: tui.Color.hex(0x1f2328u32)
+            title: tui.Color.hex(0x0b1117u32)
+            quiet: tui.Color.hex(0x4b5563u32)
+            faint: tui.Color.hex(0x6b7280u32)
+            accent: tui.Color.hex(0x0969dau32)
+            link: tui.Color.hex(0x0550aeu32)
+            ok: tui.Color.hex(0x1a7f37u32)
+            warn: tui.Color.hex(0x9a6700u32)
+            danger: tui.Color.hex(0xcf222eu32)
+            border: tui.Color.hex(0xc9d1dcu32)
+            border_focus: tui.Color.hex(0x0969dau32)
+            track: tui.Color.hex(0xd0d7e2u32)
+            chart_fill: tui.Color.hex(0xcfe2f7u32)
+            chart_cpu: tui.Color.hex(0x0969dau32)
+            chart_mem: tui.Color.hex(0x8250dfu32)
+            chart_disk_r: tui.Color.hex(0x0969dau32)
+            chart_disk_w: tui.Color.hex(0xbc4c00u32)
+            chart_net_rx: tui.Color.hex(0x1a7f37u32)
+            chart_net_tx: tui.Color.hex(0xbc4c00u32)
+            chart_gpu: tui.Color.hex(0x8250dfu32)
+            selection_fg: tui.Color.hex(0x1f2328u32)
+        },
+        .HighContrast => Palette {
+            mode
+            depth
+            high_contrast: hc
+            sunken: tui.Color.hex(0x000000u32)
+            base: tui.Color.hex(0x000000u32)
+            raised: tui.Color.hex(0x000000u32)
+            overlay: tui.Color.hex(0x000000u32)
+            selected: tui.Color.hex(0xffffffu32)
+            text: tui.Color.hex(0xffffffu32)
+            title: tui.Color.hex(0xffffffu32)
+            quiet: tui.Color.hex(0xffffffu32)
+            faint: tui.Color.hex(0xffffffu32)
+            accent: tui.Color.hex(0xffff00u32)
+            link: tui.Color.hex(0x00ffffu32)
+            ok: tui.Color.hex(0x00ff00u32)
+            warn: tui.Color.hex(0xffff00u32)
+            danger: tui.Color.hex(0xff6b6bu32)
+            border: tui.Color.hex(0xffffffu32)
+            border_focus: tui.Color.hex(0xffff00u32)
+            track: tui.Color.hex(0x555555u32)
+            chart_fill: tui.Color.hex(0x333333u32)
+            chart_cpu: tui.Color.hex(0x00ffffu32)
+            chart_mem: tui.Color.hex(0xffff00u32)
+            chart_disk_r: tui.Color.hex(0x00ffffu32)
+            chart_disk_w: tui.Color.hex(0xffff00u32)
+            chart_net_rx: tui.Color.hex(0x00ff00u32)
+            chart_net_tx: tui.Color.hex(0xffff00u32)
+            chart_gpu: tui.Color.hex(0x00ffffu32)
+            selection_fg: tui.Color.hex(0x000000u32)
+        },
+        .Dark => Palette {
+            mode
+            depth
+            high_contrast: false
+            sunken: tui.Color.hex(0x0a0e14u32)
+            base: tui.Color.hex(0x0f141bu32)
+            raised: tui.Color.hex(0x171d26u32)
+            overlay: tui.Color.hex(0x1e2632u32)
+            selected: tui.Color.hex(0x24384fu32)
+            text: tui.Color.hex(0xe6edf3u32)
+            title: tui.Color.hex(0xf2f7fcu32)
+            quiet: tui.Color.hex(0xa7b3c2u32)
+            faint: tui.Color.hex(0x7d8a99u32)
+            accent: tui.Color.hex(0x4cc9f0u32)
+            link: tui.Color.hex(0x6cb6ffu32)
+            ok: tui.Color.hex(0x4ade80u32)
+            warn: tui.Color.hex(0xfbbf24u32)
+            danger: tui.Color.hex(0xf87171u32)
+            border: tui.Color.hex(0x2c3a4bu32)
+            border_focus: tui.Color.hex(0x4cc9f0u32)
+            track: tui.Color.hex(0x243040u32)
+            chart_fill: tui.Color.hex(0x1b2f44u32)
+            chart_cpu: tui.Color.hex(0x4cc9f0u32)
+            chart_mem: tui.Color.hex(0xc084fcu32)
+            chart_disk_r: tui.Color.hex(0x38bdf8u32)
+            chart_disk_w: tui.Color.hex(0xfb923cu32)
+            chart_net_rx: tui.Color.hex(0x4ade80u32)
+            chart_net_tx: tui.Color.hex(0xfbbf24u32)
+            chart_gpu: tui.Color.hex(0xc084fcu32)
+            selection_fg: tui.Color.hex(0xe6edf3u32)
+        },
+    }
+}
+
+priv fn palette_c256(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> Palette {
+    let hc = is_hc_mode(mode);
+    match mode {
+        .Light => Palette {
+            mode
+            depth
+            high_contrast: false
+            sunken: tui.Color.palette(255u8)
+            base: tui.Color.palette(231u8)
+            raised: tui.Color.palette(255u8)
+            overlay: tui.Color.palette(255u8)
+            selected: tui.Color.palette(153u8)
+            text: tui.Color.palette(235u8)
+            title: tui.Color.palette(16u8)
+            quiet: tui.Color.palette(240u8)
+            faint: tui.Color.palette(244u8)
+            accent: tui.Color.palette(25u8)
+            link: tui.Color.palette(25u8)
+            ok: tui.Color.palette(22u8)
+            warn: tui.Color.palette(94u8)
+            danger: tui.Color.palette(124u8)
+            border: tui.Color.palette(250u8)
+            border_focus: tui.Color.palette(25u8)
+            track: tui.Color.palette(253u8)
+            chart_fill: tui.Color.palette(189u8)
+            chart_cpu: tui.Color.palette(25u8)
+            chart_mem: tui.Color.palette(92u8)
+            chart_disk_r: tui.Color.palette(25u8)
+            chart_disk_w: tui.Color.palette(130u8)
+            chart_net_rx: tui.Color.palette(22u8)
+            chart_net_tx: tui.Color.palette(130u8)
+            chart_gpu: tui.Color.palette(92u8)
+            selection_fg: tui.Color.palette(235u8)
+        },
+        .HighContrast => Palette {
+            mode
+            depth
+            high_contrast: hc
+            sunken: tui.Color.palette(16u8)
+            base: tui.Color.palette(16u8)
+            raised: tui.Color.palette(16u8)
+            overlay: tui.Color.palette(16u8)
+            selected: tui.Color.palette(231u8)
+            text: tui.Color.palette(231u8)
+            title: tui.Color.palette(231u8)
+            quiet: tui.Color.palette(231u8)
+            faint: tui.Color.palette(231u8)
+            accent: tui.Color.palette(226u8)
+            link: tui.Color.palette(51u8)
+            ok: tui.Color.palette(46u8)
+            warn: tui.Color.palette(226u8)
+            danger: tui.Color.palette(203u8)
+            border: tui.Color.palette(231u8)
+            border_focus: tui.Color.palette(226u8)
+            track: tui.Color.palette(240u8)
+            chart_fill: tui.Color.palette(238u8)
+            chart_cpu: tui.Color.palette(51u8)
+            chart_mem: tui.Color.palette(226u8)
+            chart_disk_r: tui.Color.palette(51u8)
+            chart_disk_w: tui.Color.palette(226u8)
+            chart_net_rx: tui.Color.palette(46u8)
+            chart_net_tx: tui.Color.palette(226u8)
+            chart_gpu: tui.Color.palette(51u8)
+            selection_fg: tui.Color.palette(16u8)
+        },
+        .Dark => Palette {
+            mode
+            depth
+            high_contrast: false
+            sunken: tui.Color.palette(234u8)
+            base: tui.Color.palette(235u8)
+            raised: tui.Color.palette(236u8)
+            overlay: tui.Color.palette(237u8)
+            selected: tui.Color.palette(24u8)
+            text: tui.Color.palette(255u8)
+            title: tui.Color.palette(255u8)
+            quiet: tui.Color.palette(249u8)
+            faint: tui.Color.palette(242u8)
+            accent: tui.Color.palette(81u8)
+            link: tui.Color.palette(75u8)
+            ok: tui.Color.palette(114u8)
+            warn: tui.Color.palette(179u8)
+            danger: tui.Color.palette(203u8)
+            border: tui.Color.palette(240u8)
+            border_focus: tui.Color.palette(81u8)
+            track: tui.Color.palette(238u8)
+            chart_fill: tui.Color.palette(238u8)
+            chart_cpu: tui.Color.palette(81u8)
+            chart_mem: tui.Color.palette(141u8)
+            chart_disk_r: tui.Color.palette(74u8)
+            chart_disk_w: tui.Color.palette(208u8)
+            chart_net_rx: tui.Color.palette(114u8)
+            chart_net_tx: tui.Color.palette(179u8)
+            chart_gpu: tui.Color.palette(141u8)
+            selection_fg: tui.Color.palette(255u8)
+        },
+    }
+}
+
+priv fn palette_c16(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> Palette {
+    let hc = is_hc_mode(mode);
+    if hc {
+        Palette {
+            mode
+            depth
+            high_contrast: true
+            sunken: tui.Color.ansi(0u8)
+            base: tui.Color.ansi(0u8)
+            raised: tui.Color.ansi(0u8)
+            overlay: tui.Color.ansi(0u8)
+            selected: tui.Color.default()
+            text: tui.Color.ansi(15u8)
+            title: tui.Color.ansi(15u8)
+            quiet: tui.Color.ansi(15u8)
+            faint: tui.Color.ansi(15u8)
+            accent: tui.Color.ansi(11u8)
+            link: tui.Color.ansi(14u8)
+            ok: tui.Color.ansi(10u8)
+            warn: tui.Color.ansi(11u8)
+            danger: tui.Color.ansi(9u8)
+            border: tui.Color.ansi(15u8)
+            border_focus: tui.Color.ansi(11u8)
+            track: tui.Color.ansi(8u8)
+            chart_fill: tui.Color.ansi(8u8)
+            chart_cpu: tui.Color.ansi(14u8)
+            chart_mem: tui.Color.ansi(11u8)
+            chart_disk_r: tui.Color.ansi(14u8)
+            chart_disk_w: tui.Color.ansi(11u8)
+            chart_net_rx: tui.Color.ansi(10u8)
+            chart_net_tx: tui.Color.ansi(11u8)
+            chart_gpu: tui.Color.ansi(14u8)
+            selection_fg: tui.Color.ansi(15u8)
+        }
+    } else {
+        Palette {
+            mode
+            depth
+            high_contrast: false
+            sunken: tui.Color.default()
+            base: tui.Color.default()
+            raised: tui.Color.default()
+            overlay: tui.Color.default()
+            selected: tui.Color.default()
+            text: tui.Color.default()
+            title: tui.Color.default()
+            quiet: tui.Color.default()
+            faint: tui.Color.default()
+            accent: tui.Color.ansi(6u8)
+            link: tui.Color.ansi(6u8)
+            ok: tui.Color.ansi(2u8)
+            warn: tui.Color.ansi(3u8)
+            danger: tui.Color.ansi(1u8)
+            border: tui.Color.default()
+            border_focus: tui.Color.ansi(6u8)
+            track: tui.Color.default()
+            chart_fill: tui.Color.ansi(8u8)
+            chart_cpu: tui.Color.ansi(6u8)
+            chart_mem: tui.Color.ansi(5u8)
+            chart_disk_r: tui.Color.ansi(6u8)
+            chart_disk_w: tui.Color.ansi(11u8)
+            chart_net_rx: tui.Color.ansi(10u8)
+            chart_net_tx: tui.Color.ansi(11u8)
+            chart_gpu: tui.Color.ansi(5u8)
+            selection_fg: tui.Color.default()
+        }
+    }
+}
+
+priv fn palette_mono(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> Palette {
+    let hc = is_hc_mode(mode);
+    let d = tui.Color.default();
+    Palette {
+        mode
+        depth
+        high_contrast: hc
+        sunken: d
+        base: d
+        raised: d
+        overlay: d
+        selected: d
+        text: d
+        title: d
+        quiet: d
+        faint: d
+        accent: d
+        link: d
+        ok: d
+        warn: d
+        danger: d
+        border: d
+        border_focus: d
+        track: d
+        chart_fill: d
+        chart_cpu: d
+        chart_mem: d
+        chart_disk_r: d
+        chart_disk_w: d
+        chart_net_rx: d
+        chart_net_tx: d
+        chart_gpu: d
+        selection_fg: d
+    }
+}
+
+priv fn theme_pen(fg: tui.Color, attributes: u16) -> tui.InkPen {
+    tui.InkPen { foreground: fg, attributes }
+}
+
+/// Builds the complete `tui.Theme` for a mode and terminal color depth.
+priv fn build_theme(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> tui.Theme {
+    let pal = palette_for(mode, depth);
+    let low_depth = match depth {
+        .Mono | .C16 => true
+        _ => false,
+    };
+    let mono = match depth {
+        .Mono => true
+        _ => false,
+    };
+    let quiet_attr: u16 = if pal.high_contrast {
+        0u16
+    } else if low_depth {
+        ui.tokens.ATTR_DIM
+    } else {
+        0u16
+    };
+    let title_attr: u16 = ui.tokens.ATTR_BOLD;
+    let accent_attr: u16 = ui.tokens.ATTR_BOLD;
+    let strong_attr: u16 = if mono { ui.tokens.ATTR_BOLD } else if low_depth { ui.tokens.ATTR_BOLD } else { 0u16 };
+    let token_theme: ui.tokens.Theme = match mode {
+        .Light => .Light
+        _ => .Dark,
+    };
+    tui.Theme {
+        sunken: pal.sunken
+        base: pal.base
+        raised: pal.raised
+        overlay: pal.overlay
+        selected: pal.selected
+        text: theme_pen(pal.text, 0u16)
+        title: theme_pen(pal.title, title_attr)
+        quiet: theme_pen(pal.quiet, quiet_attr)
+        faint: theme_pen(pal.faint, quiet_attr)
+        accent: theme_pen(pal.accent, accent_attr)
+        link: theme_pen(pal.link, 0u16)
+        ok: theme_pen(pal.ok, strong_attr)
+        warn: theme_pen(pal.warn, strong_attr)
+        danger: theme_pen(pal.danger, strong_attr)
+        border: pal.border
+        border_focus: pal.border_focus
+        depth
+        mode: token_theme
+    }
+}

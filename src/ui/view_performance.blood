@@ -1,0 +1,569 @@
+namespace btop.ui
+
+priv fn ui_perf_title(cat: btop.model.PerfCategory) -> str {
+    match cat {
+        .Cpu => "CPU"
+        .Memory => "Memory"
+        .Disk => "Disk"
+        .Network => "Network"
+        .Gpu => "GPU"
+    }
+}
+
+priv fn ui_perf_busy_permille(st: btop.model.AppState, cat: btop.model.PerfCategory) -> u16 {
+    match cat {
+        .Cpu => st.snapshot.cpu.total_permille
+        .Memory => st.snapshot.mem.used_permille
+        .Disk => {
+            let busy = ui_disk_busy_permille(st.snapshot.disk);
+            if busy > 0u16 { busy } else { ui_rate_permille(std.u64.saturating_add(st.snapshot.disk.total_read_bps, st.snapshot.disk.total_write_bps)) }
+        },
+        .Network => ui_rate_permille(std.u64.saturating_add(st.snapshot.net.total_rx_bps, st.snapshot.net.total_tx_bps)),
+        .Gpu => if st.snapshot.gpu.available { st.snapshot.gpu.busy_permille } else { 0u16 },
+    }
+}
+
+priv fn ui_perf_color(st: btop.model.AppState, cat: btop.model.PerfCategory, pal: Palette) -> tui.Color {
+    match cat {
+        .Cpu => usage_color(st.snapshot.cpu.total_permille, pal)
+        .Memory => usage_color(st.snapshot.mem.used_permille, pal)
+        .Disk => {
+            let busy = ui_disk_busy_permille(st.snapshot.disk);
+            usage_color(busy, pal)
+        },
+        .Network => pal.accent
+        .Gpu => if st.snapshot.gpu.available { usage_color(st.snapshot.gpu.busy_permille, pal) } else { pal.quiet },
+    }
+}
+
+priv fn ui_perf_value(st: btop.model.AppState, cat: btop.model.PerfCategory) -> str {
+    match cat {
+        .Cpu => btop.util.fmt_permille(st.snapshot.cpu.total_permille.to_u32())
+        .Memory => btop.util.fmt_permille(st.snapshot.mem.used_permille.to_u32())
+        .Disk => {
+            let r = btop.util.fmt_rate(st.snapshot.disk.total_read_bps);
+            let w = btop.util.fmt_rate(st.snapshot.disk.total_write_bps);
+            "Read ${r} · Write ${w}"
+        },
+        .Network => {
+            let rx = btop.util.fmt_rate(st.snapshot.net.total_rx_bps);
+            let tx = btop.util.fmt_rate(st.snapshot.net.total_tx_bps);
+            "RX ${rx} · TX ${tx}"
+        },
+        .Gpu => if st.snapshot.gpu.available {
+            btop.util.fmt_permille(st.snapshot.gpu.busy_permille.to_u32())
+        } else {
+            "Unavailable"
+        },
+    }
+}
+
+priv fn ui_perf_sidebar_value(st: btop.model.AppState, cat: btop.model.PerfCategory) -> str {
+    match cat {
+        .Cpu => btop.util.fmt_permille(st.snapshot.cpu.total_permille.to_u32())
+        .Memory => btop.util.fmt_permille(st.snapshot.mem.used_permille.to_u32())
+        .Disk => btop.util.fmt_rate(std.u64.saturating_add(st.snapshot.disk.total_read_bps, st.snapshot.disk.total_write_bps))
+        .Network => btop.util.fmt_rate(std.u64.saturating_add(st.snapshot.net.total_rx_bps, st.snapshot.net.total_tx_bps))
+        .Gpu => if st.snapshot.gpu.available {
+            btop.util.fmt_permille(st.snapshot.gpu.busy_permille.to_u32())
+        } else {
+            "N/A"
+        },
+    }
+}
+
+priv fn ui_sidebar_item(
+    mut v: tui.View<btop.model.Msg>,
+    key: str,
+    cat: btop.model.PerfCategory,
+    active: bool,
+    st: btop.model.AppState,
+    pal: Palette,
+) {
+    let bg = if active { pal.selected } else { pal.raised };
+    let active_fg = if pal.selected.is_default() { pal.accent } else { pal.selection_fg };
+    let fg = if active { active_fg } else { pal.text };
+    let label_fg = if active { active_fg } else { pal.quiet };
+    let label = ui_perf_title(cat);
+    let value = ui_perf_sidebar_value(st, cat);
+    let pm = ui_perf_busy_permille(st, cat);
+    let bar_fg = if active && pal.high_contrast { pal.selection_fg } else { usage_color(pm, pal) };
+    let track = if active && pal.high_contrast { pal.base } else { pal.sunken };
+    v.col_keyed(key, width: .Fill, height: .fixed(2), background: bg, padding: .x(1)) { v =>
+        v.on_click(btop.model.Msg.SelectPerf(cat))
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text(label, height: .fixed(1), foreground: label_fg, background: bg, cut: .Right)
+            v.spacer(.Fill, .fixed(1))
+            v.text(value, height: .fixed(1), foreground: fg, background: bg, cut: .Right, bold: active)
+        }
+        v.progress(width: .Fill, permille: pm, foreground: bar_fg, track_color: track)
+    }
+}
+
+priv fn ui_perf_sidebar(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    v.col_keyed(
+        "perf_sidebar",
+        width: .fixed(24),
+        height: .Fill,
+        background: pal.raised,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: .x(1),
+        gap: 0,
+    ) { v =>
+        v.text("Performance", width: .Fill, height: .fixed(1), foreground: pal.title, background: pal.raised, cut: .Right, bold: true)
+        ui_sidebar_item(mut v, "side_cpu", btop.model.PerfCategory.Cpu, st.perf_cat == btop.model.PerfCategory.Cpu, st, pal)
+        ui_sidebar_item(mut v, "side_mem", btop.model.PerfCategory.Memory, st.perf_cat == btop.model.PerfCategory.Memory, st, pal)
+        ui_sidebar_item(mut v, "side_disk", btop.model.PerfCategory.Disk, st.perf_cat == btop.model.PerfCategory.Disk, st, pal)
+        ui_sidebar_item(mut v, "side_net", btop.model.PerfCategory.Network, st.perf_cat == btop.model.PerfCategory.Network, st, pal)
+        ui_sidebar_item(mut v, "side_gpu", btop.model.PerfCategory.Gpu, st.perf_cat == btop.model.PerfCategory.Gpu, st, pal)
+    }
+}
+
+priv fn ui_perf_pill(
+    mut v: tui.View<btop.model.Msg>,
+    key: str,
+    cat: btop.model.PerfCategory,
+    active: bool,
+    pal: Palette,
+) {
+    let bg = if active { pal.selected } else { pal.raised };
+    let fg = if active {
+        if pal.selected.is_default() { pal.accent } else { pal.selection_fg }
+    } else {
+        pal.quiet
+    };
+    let label = ui_perf_title(cat);
+    v.box_keyed(key, width: .Hug, height: .fixed(1), background: bg, padding: .x(1)) { v =>
+        v.on_click(btop.model.Msg.SelectPerf(cat))
+        v.text(label, height: .fixed(1), foreground: fg, background: bg, bold: active, underline: active)
+    }
+}
+
+priv fn ui_perf_pills(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    v.row_keyed("perf_pills", width: .Fill, height: .fixed(1), gap: 1) { v =>
+        ui_perf_pill(mut v, "pill_cpu", btop.model.PerfCategory.Cpu, st.perf_cat == btop.model.PerfCategory.Cpu, pal)
+        ui_perf_pill(mut v, "pill_mem", btop.model.PerfCategory.Memory, st.perf_cat == btop.model.PerfCategory.Memory, pal)
+        ui_perf_pill(mut v, "pill_disk", btop.model.PerfCategory.Disk, st.perf_cat == btop.model.PerfCategory.Disk, pal)
+        ui_perf_pill(mut v, "pill_net", btop.model.PerfCategory.Network, st.perf_cat == btop.model.PerfCategory.Network, pal)
+        ui_perf_pill(mut v, "pill_gpu", btop.model.PerfCategory.Gpu, st.perf_cat == btop.model.PerfCategory.Gpu, pal)
+    }
+}
+
+priv fn ui_bar_row(
+    mut v: tui.View<btop.model.Msg>,
+    label: str,
+    value: str,
+    permille: u16,
+    color: tui.Color,
+    pal: Palette,
+) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+        v.text(label, width: .fixed(10), height: .fixed(1), cut: .Right, foreground: pal.quiet)
+        v.progress(width: .Fill, permille: permille, foreground: color, track_color: pal.track)
+        v.text(value, width: .fixed(10), height: .fixed(1), align: .End, cut: .Right, foreground: pal.text)
+    }
+}
+
+priv fn ui_kv_wide(mut v: tui.View<btop.model.Msg>, label: str, value: str, untrusted: bool, pal: Palette) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+        v.text(label, width: .fixed(14), height: .fixed(1), cut: .Right, foreground: pal.quiet)
+        if untrusted {
+            v.text_untrusted(value, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text)
+        } else {
+            v.text(value, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text)
+        }
+    }
+}
+
+priv fn ui_disk_read_total_bytes(disk: btop.model.DiskSnapshot) -> u64 {
+    let total: u64 = 0u64
+    let n = disk.devices.len()
+    for i in 0..n {
+        total = std.u64.saturating_add(total, disk.devices[i].read_total_bytes)
+    }
+    total
+}
+
+priv fn ui_disk_write_total_bytes(disk: btop.model.DiskSnapshot) -> u64 {
+    let total: u64 = 0u64
+    let n = disk.devices.len()
+    for i in 0..n {
+        total = std.u64.saturating_add(total, disk.devices[i].write_total_bytes)
+    }
+    total
+}
+
+priv fn ui_net_rx_total_bytes(net: btop.model.NetSnapshot) -> u64 {
+    let total: u64 = 0u64
+    let n = net.interfaces.len()
+    for i in 0..n {
+        total = std.u64.saturating_add(total, net.interfaces[i].rx_total_bytes)
+    }
+    total
+}
+
+priv fn ui_net_tx_total_bytes(net: btop.model.NetSnapshot) -> u64 {
+    let total: u64 = 0u64
+    let n = net.interfaces.len()
+    for i in 0..n {
+        total = std.u64.saturating_add(total, net.interfaces[i].tx_total_bytes)
+    }
+    total
+}
+
+priv fn ui_net_up_count(net: btop.model.NetSnapshot) -> u64 {
+    let up: u64 = 0u64
+    let n = net.interfaces.len()
+    for i in 0..n {
+        if net.interfaces[i].is_up {
+            up += 1u64
+        }
+    }
+    up
+}
+
+priv fn ui_perf_metric_row_cpu(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let l1 = btop.util.fmt_load_x100(st.snapshot.cpu.load1_x100);
+    let l5 = btop.util.fmt_load_x100(st.snapshot.cpu.load5_x100);
+    let l15 = btop.util.fmt_load_x100(st.snapshot.cpu.load15_x100);
+    let load_txt = "${l1} / ${l5} / ${l15}";
+    let core_n = fmt_u64(st.snapshot.cpu.cores.len());
+    let user_txt = btop.util.fmt_permille(st.snapshot.cpu.user_permille.to_u32());
+    let sys_txt = btop.util.fmt_permille(st.snapshot.cpu.sys_permille.to_u32());
+    let io_txt = btop.util.fmt_permille(st.snapshot.cpu.iowait_permille.to_u32());
+    let freq_txt = if st.snapshot.cpu.freq_mhz == 0u32 { "--" } else { "${st.snapshot.cpu.freq_mhz} MHz" };
+    let ctxt_txt = "${fmt_u64(st.snapshot.cpu.ctxt_per_sec)}/s";
+    let intr_txt = "${fmt_u64(st.snapshot.cpu.intr_per_sec)}/s";
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Load avg", load_txt, false, pal)
+        ui_kv_cell(mut v, "Cores", core_n, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "User", user_txt, false, pal)
+        ui_kv_cell(mut v, "System", sys_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "I/O Wait", io_txt, false, pal)
+        ui_kv_cell(mut v, "Frequency", freq_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Ctxt/s", ctxt_txt, false, pal)
+        ui_kv_cell(mut v, "Intr/s", intr_txt, false, pal)
+    }
+    ui_kv_wide(mut v, "Model", st.snapshot.cpu.model_name, true, pal)
+}
+
+priv fn ui_perf_metric_row_mem(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let usage_txt = btop.util.fmt_permille(st.snapshot.mem.used_permille.to_u32());
+    let total_txt = btop.util.fmt_kib(st.snapshot.mem.total_kib);
+    let used_txt = btop.util.fmt_kib(st.snapshot.mem.used_kib);
+    let avail_txt = btop.util.fmt_kib(st.snapshot.mem.available_kib);
+    let cached_txt = btop.util.fmt_kib(st.snapshot.mem.cached_kib);
+    let buffers_txt = btop.util.fmt_kib(st.snapshot.mem.buffers_kib);
+    let free_txt = btop.util.fmt_kib(st.snapshot.mem.free_kib);
+    let swap_pm = btop.util.fmt_permille(st.snapshot.mem.swap_permille.to_u32());
+    let swap_used = btop.util.fmt_kib(st.snapshot.mem.swap_used_kib);
+    let swap_total = btop.util.fmt_kib(st.snapshot.mem.swap_total_kib);
+    let swap_pair = "${swap_used} / ${swap_total}";
+    let swap_free_kib = ui_sub_sat(st.snapshot.mem.swap_total_kib, st.snapshot.mem.swap_used_kib);
+    let swap_free = btop.util.fmt_kib(swap_free_kib);
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Usage", usage_txt, false, pal)
+        ui_kv_cell(mut v, "Total", total_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Used", used_txt, false, pal)
+        ui_kv_cell(mut v, "Available", avail_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Cached", cached_txt, false, pal)
+        ui_kv_cell(mut v, "Buffers", buffers_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Free", free_txt, false, pal)
+        ui_kv_cell(mut v, "Swap", swap_pm, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Swap used", swap_pair, false, pal)
+        ui_kv_cell(mut v, "Swap free", swap_free, false, pal)
+    }
+}
+
+priv fn ui_perf_metric_row_disk(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let r_txt = btop.util.fmt_rate(st.snapshot.disk.total_read_bps);
+    let w_txt = btop.util.fmt_rate(st.snapshot.disk.total_write_bps);
+    let busy_txt = btop.util.fmt_permille(ui_disk_busy_permille(st.snapshot.disk).to_u32());
+    let n_txt = fmt_u64(st.snapshot.disk.devices.len());
+    let rt_txt = btop.util.fmt_bytes(ui_disk_read_total_bytes(st.snapshot.disk));
+    let wt_txt = btop.util.fmt_bytes(ui_disk_write_total_bytes(st.snapshot.disk));
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Read rate", r_txt, false, pal)
+        ui_kv_cell(mut v, "Write rate", w_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Busy max", busy_txt, false, pal)
+        ui_kv_cell(mut v, "Devices", n_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Read total", rt_txt, false, pal)
+        ui_kv_cell(mut v, "Write total", wt_txt, false, pal)
+    }
+}
+
+priv fn ui_perf_metric_row_net(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let rx_txt = btop.util.fmt_rate(st.snapshot.net.total_rx_bps);
+    let tx_txt = btop.util.fmt_rate(st.snapshot.net.total_tx_bps);
+    let n_txt = fmt_u64(st.snapshot.net.interfaces.len());
+    let up_txt = fmt_u64(ui_net_up_count(st.snapshot.net));
+    let rxt_txt = btop.util.fmt_bytes(ui_net_rx_total_bytes(st.snapshot.net));
+    let txt_txt = btop.util.fmt_bytes(ui_net_tx_total_bytes(st.snapshot.net));
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "RX rate", rx_txt, false, pal)
+        ui_kv_cell(mut v, "TX rate", tx_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Interfaces", n_txt, false, pal)
+        ui_kv_cell(mut v, "Up", up_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "RX total", rxt_txt, false, pal)
+        ui_kv_cell(mut v, "TX total", txt_txt, false, pal)
+    }
+}
+
+priv fn ui_perf_metric_row_gpu(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let avail_txt = if st.snapshot.gpu.available { "Yes" } else { "No" };
+    let busy_txt = if st.snapshot.gpu.available {
+        btop.util.fmt_permille(st.snapshot.gpu.busy_permille.to_u32())
+    } else {
+        "--"
+    };
+    let used_txt = btop.util.fmt_bytes(st.snapshot.gpu.vram_used_bytes);
+    let total_txt = btop.util.fmt_bytes(st.snapshot.gpu.vram_total_bytes);
+    let temp_txt = btop.util.fmt_temp_mc(st.snapshot.gpu.temp_mc);
+    let vram_pm = ui_vram_permille(st.snapshot.gpu.vram_used_bytes, st.snapshot.gpu.vram_total_bytes);
+    let vram_pct = btop.util.fmt_permille(vram_pm.to_u32());
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Available", avail_txt, false, pal)
+        ui_kv_cell(mut v, "Busy", busy_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "VRAM used", used_txt, false, pal)
+        ui_kv_cell(mut v, "VRAM total", total_txt, false, pal)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+        ui_kv_cell(mut v, "Temperature", temp_txt, false, pal)
+        ui_kv_cell(mut v, "VRAM usage", vram_pct, false, pal)
+    }
+    ui_kv_wide(mut v, "GPU", st.snapshot.gpu.name, true, pal)
+}
+
+priv fn ui_vram_permille(used: u64, total: u64) -> u16 {
+    if total == 0u64 || used == 0u64 {
+        return 0u16
+    }
+    let ratio = (used * 1000u64) / total
+    if ratio > 1000u64 { 1000u16 } else { ratio.to_u16() }
+}
+
+priv fn ui_perf_core_cell(mut v: tui.View<btop.model.Msg>, core: btop.model.CpuCoreSample, pal: Palette) {
+    let label = "C${core.id}";
+    let value = btop.util.fmt_permille(core.busy_permille.to_u32());
+    let color = usage_color(core.busy_permille, pal);
+    v.row(width: .FillWeight(1), height: .fixed(1), gap: 1) { v =>
+        v.text(label, width: .fixed(4), height: .fixed(1), cut: .Right, foreground: pal.quiet)
+        v.text(value, width: .fixed(6), height: .fixed(1), align: .End, cut: .Right, foreground: pal.text)
+        v.progress(width: .Fill, permille: core.busy_permille, foreground: color, track_color: pal.track)
+    }
+}
+
+priv fn ui_perf_cores_section(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, detail_w: u64) {
+    v.text("Per-Core Utilization", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right, bold: true)
+    let cols: u64 = if detail_w >= 100u64 { 4u64 } else { 2u64 };
+    let n = st.snapshot.cpu.cores.len();
+    if n == 0u64 {
+        v.text("No per-core CPU data available.", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right)
+        return
+    }
+    v.scroll("perf_cores_scroll", width: .Fill, height: .Fill, focusable: false, scrollbar: false) { v =>
+        let rows = (n + cols - 1u64) / cols;
+        for r in 0..rows {
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                for c in 0..cols {
+                    let idx = r * cols + c;
+                    if idx < n {
+                        ui_perf_core_cell(mut v, st.snapshot.cpu.cores[idx], pal)
+                    } else {
+                        v.spacer(.FillWeight(1), .fixed(1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn ui_perf_memory_section(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    v.text("Memory Breakdown", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right, bold: true)
+    v.scroll("perf_extra_scroll", width: .Fill, height: .Fill, focusable: false, scrollbar: false) { v =>
+        let total = st.snapshot.mem.total_kib;
+        let used_pm = st.snapshot.mem.used_permille;
+        let avail_pm = ui_ratio_permille(st.snapshot.mem.available_kib, total);
+        let cached_pm = ui_ratio_permille(st.snapshot.mem.cached_kib, total);
+        let buffers_pm = ui_ratio_permille(st.snapshot.mem.buffers_kib, total);
+        let used_txt = btop.util.fmt_kib(st.snapshot.mem.used_kib);
+        let avail_txt = btop.util.fmt_kib(st.snapshot.mem.available_kib);
+        let cached_txt = btop.util.fmt_kib(st.snapshot.mem.cached_kib);
+        let buffers_txt = btop.util.fmt_kib(st.snapshot.mem.buffers_kib);
+        let swap_txt = btop.util.fmt_kib(st.snapshot.mem.swap_used_kib);
+        ui_bar_row(mut v, "Used", used_txt, used_pm, usage_color(used_pm, pal), pal)
+        ui_bar_row(mut v, "Available", avail_txt, avail_pm, pal.ok, pal)
+        ui_bar_row(mut v, "Cached", cached_txt, cached_pm, pal.accent, pal)
+        ui_bar_row(mut v, "Buffers", buffers_txt, buffers_pm, pal.link, pal)
+        ui_bar_row(mut v, "Swap", swap_txt, st.snapshot.mem.swap_permille, usage_color(st.snapshot.mem.swap_permille, pal), pal)
+    }
+}
+
+priv fn ui_ratio_permille(part: u64, total: u64) -> u16 {
+    if total == 0u64 || part == 0u64 {
+        return 0u16
+    }
+    let ratio = (part * 1000u64) / total
+    if ratio > 1000u64 { 1000u16 } else { ratio.to_u16() }
+}
+
+priv fn ui_perf_disk_section(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    v.text("Block Devices", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right, bold: true)
+    let n = st.snapshot.disk.devices.len();
+    if n == 0u64 {
+        v.text("No disk devices detected.", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right)
+        return
+    }
+    v.scroll("perf_extra_scroll", width: .Fill, height: .Fill, focusable: false, scrollbar: false) { v =>
+        for i in 0..n {
+            let dev = st.snapshot.disk.devices[i];
+            let r = fmt_rate_short(dev.read_bps);
+            let w = fmt_rate_short(dev.write_bps);
+            let busy = btop.util.fmt_permille(dev.busy_permille.to_u32());
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text_untrusted(dev.name, width: .fixed(12), height: .fixed(1), cut: .Right, foreground: pal.text)
+                v.text("R ${r}", width: .fixed(10), height: .fixed(1), cut: .Right, foreground: pal.quiet)
+                v.text("W ${w}", width: .fixed(10), height: .fixed(1), cut: .Right, foreground: pal.quiet)
+                v.progress(width: .Fill, permille: dev.busy_permille, foreground: usage_color(dev.busy_permille, pal), track_color: pal.track)
+                v.text(busy, width: .fixed(6), height: .fixed(1), align: .End, cut: .Right, foreground: pal.text)
+            }
+        }
+    }
+}
+
+priv fn ui_perf_net_section(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    v.text("Interfaces", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right, bold: true)
+    let n = st.snapshot.net.interfaces.len();
+    if n == 0u64 {
+        v.text("No network interfaces detected.", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right)
+        return
+    }
+    v.scroll("perf_extra_scroll", width: .Fill, height: .Fill, focusable: false, scrollbar: false) { v =>
+        for i in 0..n {
+            let iface = st.snapshot.net.interfaces[i];
+            let state_txt = if iface.is_up { "up" } else { "down" };
+            let state_fg = if iface.is_up { pal.ok } else { pal.quiet };
+            let rx = fmt_rate_short(iface.rx_bps);
+            let tx = fmt_rate_short(iface.tx_bps);
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text_untrusted(iface.name, width: .fixed(12), height: .fixed(1), cut: .Right, foreground: pal.text)
+                v.text(state_txt, width: .fixed(5), height: .fixed(1), cut: .Right, foreground: state_fg)
+                v.text("RX ${rx}/s", width: .fixed(13), height: .fixed(1), cut: .Right, foreground: pal.quiet)
+                v.text("TX ${tx}/s", width: .fixed(13), height: .fixed(1), cut: .Right, foreground: pal.quiet)
+            }
+        }
+    }
+}
+
+priv fn ui_perf_gpu_section(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    if !st.snapshot.gpu.available {
+        v.text("No GPU telemetry available on this system.", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right)
+        return
+    }
+    v.text("VRAM Usage", width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.base, cut: .Right, bold: true)
+    let pm = ui_vram_permille(st.snapshot.gpu.vram_used_bytes, st.snapshot.gpu.vram_total_bytes);
+    let used = btop.util.fmt_bytes(st.snapshot.gpu.vram_used_bytes);
+    v.scroll("perf_extra_scroll", width: .Fill, height: .Fill, focusable: false, scrollbar: false) { v =>
+        ui_bar_row(mut v, "VRAM", used, pm, usage_color(pm, pal), pal)
+    }
+}
+
+priv fn ui_perf_detail(
+    mut v: tui.View<btop.model.Msg>,
+    st: btop.model.AppState,
+    pal: Palette,
+    detail_w: u64,
+    detail_h: u64,
+) {
+    let cat = st.perf_cat;
+    let title = ui_perf_title(cat);
+    let value = ui_perf_value(st, cat);
+    let color = ui_perf_color(st, cat, pal);
+    let chart_h: u64 = if detail_h >= 40u64 {
+        12u64
+    } else if detail_h >= 28u64 {
+        10u64
+    } else if detail_h >= 20u64 {
+        7u64
+    } else {
+        4u64
+    };
+    v.text(title, width: .Fill, height: .fixed(1), foreground: pal.title, background: pal.base, cut: .Right, bold: true)
+    v.text(value, width: .Fill, height: .fixed(1), foreground: color, background: pal.base, cut: .Right, bold: true)
+    v.canvas("perf_main", tag: btop.model.CANVAS_PERF_MAIN, width: .Fill, height: .fixed(chart_h.to_u16()), background: pal.sunken)
+    match cat {
+        .Cpu => {
+            ui_perf_metric_row_cpu(mut v, st, pal)
+            ui_perf_cores_section(mut v, st, pal, detail_w)
+        },
+        .Memory => {
+            ui_perf_metric_row_mem(mut v, st, pal)
+            ui_perf_memory_section(mut v, st, pal)
+        },
+        .Disk => {
+            ui_perf_metric_row_disk(mut v, st, pal)
+            ui_perf_disk_section(mut v, st, pal)
+        },
+        .Network => {
+            ui_perf_metric_row_net(mut v, st, pal)
+            ui_perf_net_section(mut v, st, pal)
+        },
+        .Gpu => {
+            ui_perf_metric_row_gpu(mut v, st, pal)
+            ui_perf_gpu_section(mut v, st, pal)
+        },
+    }
+}
+
+priv fn ui_draw_performance(
+    mut v: tui.View<btop.model.Msg>,
+    st: btop.model.AppState,
+    pal: Palette,
+    content_h: u64,
+    cols: u64,
+) {
+    v.col_keyed("perf_root", width: .Fill, height: .Fill, gap: 0, padding: .x(1)) { v =>
+        if cols >= 90u64 {
+            let inner_cols = ui_sub_sat(cols, 2u64);
+            let detail_w = ui_sub_sat(inner_cols, 25u64);
+            v.row_keyed("perf_split", width: .Fill, height: .Fill, gap: 1) { v =>
+                ui_perf_sidebar(mut v, st, pal)
+                v.col_keyed("perf_detail", width: .Fill, height: .Fill, gap: 0) { v =>
+                    ui_perf_detail(mut v, st, pal, detail_w, content_h)
+                }
+            }
+        } else {
+            let inner_cols = ui_sub_sat(cols, 2u64);
+            let detail_h = ui_sub_sat(content_h, 1u64);
+            ui_perf_pills(mut v, st, pal)
+            v.col_keyed("perf_detail", width: .Fill, height: .Fill, gap: 0) { v =>
+                ui_perf_detail(mut v, st, pal, inner_cols, detail_h)
+            }
+        }
+    }
+}

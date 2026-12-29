@@ -1,0 +1,285 @@
+namespace btop.ui
+
+priv fn ui_sub_sat(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0u64 }
+}
+
+priv fn fmt_u64(v: u64) -> str {
+    let out = ""
+    std.text.push_u64(mut out, v)
+    out
+}
+
+priv fn fmt_u32(v: u32) -> str {
+    fmt_u64(v.to_u64())
+}
+
+priv fn fmt_interval_ms(ms: u64) -> str {
+    let whole = ms / 1000u64
+    let tenths = (ms % 1000u64) / 100u64
+    "${whole}.${tenths}s"
+}
+
+priv fn fmt_latency_us(us: u64) -> str {
+    if us == 0u64 {
+        return "--"
+    }
+    if us >= 1000u64 {
+        let whole = us / 1000u64
+        let tenths = (us % 1000u64) / 100u64
+        "${whole}.${tenths}ms"
+    } else {
+        "${us}µs"
+    }
+}
+
+priv fn fmt_rate_short_scaled(value: u64, unit: u64, suffix: str) -> str {
+    let whole = value / unit
+    let tenths = ((value % unit) * 10u64) / unit
+    if whole >= 100u64 {
+        "${whole}${suffix}"
+    } else {
+        "${whole}.${tenths}${suffix}"
+    }
+}
+
+priv fn fmt_rate_short(bps: u64) -> str {
+    let kib = 1024u64
+    let mib = kib * 1024u64
+    let gib = mib * 1024u64
+    let tib = gib * 1024u64
+    if bps < kib {
+        "${bps}B"
+    } else if bps < mib {
+        fmt_rate_short_scaled(bps, kib, "K")
+    } else if bps < gib {
+        fmt_rate_short_scaled(bps, mib, "M")
+    } else if bps < tib {
+        fmt_rate_short_scaled(bps, gib, "G")
+    } else {
+        fmt_rate_short_scaled(bps, tib, "T")
+    }
+}
+
+priv fn ui_rate_permille(bps: u64) -> u16 {
+    let cap = 100u64 * 1024u64 * 1024u64
+    if bps >= cap {
+        return 1000u16
+    }
+    let scaled = (bps * 1000u64) / cap
+    if scaled > 1000u64 { 1000u16 } else { scaled.to_u16() }
+}
+
+priv fn ui_disk_busy_permille(disk: btop.model.DiskSnapshot) -> u16 {
+    let best: u16 = 0u16
+    let n = disk.devices.len()
+    for i in 0..n {
+        let b = disk.devices[i].busy_permille
+        if b > best {
+            best = b
+        }
+    }
+    best
+}
+
+priv fn ui_total_procs(st: btop.model.AppState) -> u64 {
+    let total = st.snapshot.total_procs.to_u64()
+    let loaded = st.snapshot.procs.len()
+    if total > loaded { total } else { loaded }
+}
+
+priv fn ui_tab_label(tab: btop.model.Tab) -> str {
+    match tab {
+        .Processes => "[1] Processes"
+        .Performance => "[2] Performance"
+        .System => "[3] System"
+        .Help => "[4] Help"
+    }
+}
+
+priv fn ui_tab_box(mut v: tui.View<btop.model.Msg>, key: str, tab: btop.model.Tab, active: btop.model.Tab, pal: Palette) {
+    let is_active = active == tab;
+    let label = ui_tab_label(tab);
+    let fg = if is_active { pal.accent } else { pal.quiet };
+    v.box_keyed(key, width: .Hug, height: .fixed(1), background: pal.sunken) { v =>
+        v.on_click(btop.model.Msg.SelectTab(tab))
+        v.text(label, height: .fixed(1), foreground: fg, background: pal.sunken, bold: is_active, underline: is_active)
+    }
+}
+
+priv fn ui_draw_top_bar(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, cols: u64) {
+    let tab_gap: u8 = 1u8;
+    let show_host = cols >= 112u64;
+    let pill_pad: u8 = if cols < 90u64 && st.paused { 0u8 } else { 1u8 };
+    v.row_keyed("topbar", width: .Fill, height: .fixed(1), gap: 1, background: pal.sunken, padding: .x(1)) { v =>
+        v.row_keyed("topbar_left", width: .Fill, height: .fixed(1), gap: 1, background: pal.sunken) { v =>
+            v.text("blood-top", height: .fixed(1), foreground: pal.title, background: pal.sunken, bold: true)
+            if show_host {
+                v.text_untrusted(st.snapshot.hostname, width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.sunken, cut: .Right)
+                let up = btop.util.fmt_duration(st.snapshot.uptime_secs);
+                v.text("up ${up}", height: .fixed(1), foreground: pal.quiet, background: pal.sunken)
+            }
+        }
+        v.row_keyed("topbar_tabs", width: .Hug, height: .fixed(1), gap: tab_gap, background: pal.sunken) { v =>
+            ui_tab_box(mut v, "tab_procs", btop.model.Tab.Processes, st.tab, pal)
+            ui_tab_box(mut v, "tab_perf", btop.model.Tab.Performance, st.tab, pal)
+            ui_tab_box(mut v, "tab_sys", btop.model.Tab.System, st.tab, pal)
+            ui_tab_box(mut v, "tab_help", btop.model.Tab.Help, st.tab, pal)
+        }
+        v.row_keyed("topbar_pills", width: .Hug, height: .fixed(1), gap: 1, background: pal.sunken) { v =>
+            if st.paused {
+                v.text("PAUSED", height: .fixed(1), foreground: pal.warn, background: pal.sunken, bold: true)
+            } else {
+                let interval = fmt_interval_ms(st.refresh_ms);
+                v.text(interval, height: .fixed(1), foreground: pal.quiet, background: pal.sunken)
+            }
+            let lat = fmt_latency_us(st.snapshot.sample_us);
+            v.text(lat, height: .fixed(1), foreground: pal.quiet, background: pal.sunken)
+            let label = theme_label(st.theme_mode);
+            v.box_keyed("theme_pill", width: .Hug, height: .fixed(1), background: pal.raised, padding: .x(pill_pad)) { v =>
+                v.on_click(btop.model.Msg.CycleTheme)
+                v.text(label, height: .fixed(1), foreground: pal.accent, background: pal.raised, bold: true)
+            }
+        }
+    }
+}
+
+priv fn ui_summary_card(
+    mut v: tui.View<btop.model.Msg>,
+    key: str,
+    pal: Palette,
+    title: str,
+    value: str,
+    permille: u16,
+    color: tui.Color,
+    subtitle: str,
+    cat: btop.model.PerfCategory,
+    canvas_tag: u32,
+) {
+    v.box_keyed(key, width: .FillWeight(1), height: .Fill, background: pal.raised, border: .Rounded, border_color: pal.border, padding: .x(1)) { v =>
+        v.on_click(btop.model.Msg.SelectPerf(cat))
+        v.col_keyed("body", width: .Fill, height: .Fill, gap: 0) { v =>
+            v.text(title, width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.raised, cut: .Right, bold: true)
+            v.text(value, width: .Fill, height: .fixed(1), foreground: color, background: pal.raised, cut: .Right, bold: true)
+            v.canvas("spark", tag: canvas_tag, width: .Fill, height: .fixed(1), background: pal.raised)
+            v.progress(width: .Fill, permille: permille, foreground: color, track_color: pal.track)
+            v.text(subtitle, width: .Fill, height: .fixed(1), foreground: pal.quiet, background: pal.raised, cut: .Right)
+        }
+    }
+}
+
+priv fn ui_draw_summary_strip(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let cpu_pm = st.snapshot.cpu.total_permille;
+    let cpu_val = btop.util.fmt_permille(cpu_pm.to_u32());
+    let core_n = fmt_u64(st.snapshot.cpu.cores.len());
+    let load_txt = btop.util.fmt_load_x100(st.snapshot.cpu.load1_x100);
+    let cpu_sub = "${core_n} cores · ${load_txt}";
+    let cpu_color = usage_color(cpu_pm, pal);
+
+    let mem_pm = st.snapshot.mem.used_permille;
+    let mem_val = btop.util.fmt_permille(mem_pm.to_u32());
+    let mem_used = btop.util.fmt_kib(st.snapshot.mem.used_kib);
+    let mem_total = btop.util.fmt_kib(st.snapshot.mem.total_kib);
+    let mem_sub = "${mem_used}/${mem_total}";
+    let mem_color = usage_color(mem_pm, pal);
+
+    let disk_r = st.snapshot.disk.total_read_bps;
+    let disk_w = st.snapshot.disk.total_write_bps;
+    let disk_total = std.u64.saturating_add(disk_r, disk_w);
+    let disk_val = btop.util.fmt_rate(disk_total);
+    let disk_r_s = fmt_rate_short(disk_r);
+    let disk_w_s = fmt_rate_short(disk_w);
+    let disk_sub = "R${disk_r_s} W${disk_w_s}";
+    let disk_busy = ui_disk_busy_permille(st.snapshot.disk);
+    let disk_pm = if disk_busy > 0u16 { disk_busy } else { ui_rate_permille(disk_total) };
+    let disk_color = usage_color(disk_busy, pal);
+
+    let net_rx = st.snapshot.net.total_rx_bps;
+    let net_tx = st.snapshot.net.total_tx_bps;
+    let net_total = std.u64.saturating_add(net_rx, net_tx);
+    let net_val = btop.util.fmt_rate(net_total);
+    let net_rx_s = fmt_rate_short(net_rx);
+    let net_tx_s = fmt_rate_short(net_tx);
+    let net_sub = "RX${net_rx_s} TX${net_tx_s}";
+    let net_pm = ui_rate_permille(net_total);
+
+    v.row_keyed("summary_strip", width: .Fill, height: .fixed(7), gap: 1, padding: .x(1)) { v =>
+        ui_summary_card(mut v, "sum_cpu", pal, "CPU", cpu_val, cpu_pm, cpu_color, cpu_sub, btop.model.PerfCategory.Cpu, btop.model.CANVAS_CPU_SPARK)
+        ui_summary_card(mut v, "sum_mem", pal, "Memory", mem_val, mem_pm, mem_color, mem_sub, btop.model.PerfCategory.Memory, btop.model.CANVAS_MEM_SPARK)
+        ui_summary_card(mut v, "sum_disk", pal, "Disk", disk_val, disk_pm, disk_color, disk_sub, btop.model.PerfCategory.Disk, btop.model.CANVAS_DISK_SPARK)
+        ui_summary_card(mut v, "sum_net", pal, "Network", net_val, net_pm, pal.accent, net_sub, btop.model.PerfCategory.Network, btop.model.CANVAS_NET_SPARK)
+    }
+}
+
+priv fn ui_toast_kind(level: btop.model.ToastLevel) -> tui.kit.ToastKind {
+    match level {
+        .Info => .Info
+        .Ok => .Ok
+        .Warn => .Warn
+        .Danger => .Danger
+    }
+}
+
+priv fn ui_draw_toast(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState) {
+    if st.toast is .Some(t) {
+        tui.kit.toast(mut v, "toast_banner", ui_toast_kind(t.level), t.message)
+    }
+}
+
+priv fn ui_draw_footer(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState) {
+    let hints: Vec<tui.kit.KeyHint> = match st.modal {
+        .Inspect { .. } => [
+            tui.kit.KeyHint { key: "Tab", label: "Focus button" },
+            tui.kit.KeyHint { key: "Enter", label: "Activate" },
+            tui.kit.KeyHint { key: "Esc", label: "Close" },
+        ],
+        .ConfirmSignal { .. } => [
+            tui.kit.KeyHint { key: "Enter", label: "Confirm" },
+            tui.kit.KeyHint { key: "Esc", label: "Cancel" },
+            tui.kit.KeyHint { key: "Tab", label: "Focus" },
+        ],
+        .None => {
+            if st.search_focused {
+                [
+                    tui.kit.KeyHint { key: "type", label: "Filter" },
+                    tui.kit.KeyHint { key: "Enter", label: "Keep" },
+                    tui.kit.KeyHint { key: "Esc", label: "Clear" },
+                    tui.kit.KeyHint { key: "q", label: "Quit" },
+                ]
+            } else {
+                match st.tab {
+                    .Processes => [
+                        tui.kit.KeyHint { key: "/", label: "Search" },
+                        tui.kit.KeyHint { key: "t", label: "Tree" },
+                        tui.kit.KeyHint { key: "s", label: "Sort" },
+                        tui.kit.KeyHint { key: "Enter", label: "Inspect" },
+                        tui.kit.KeyHint { key: "p", label: "Pause" },
+                        tui.kit.KeyHint { key: "g", label: "Theme" },
+                        tui.kit.KeyHint { key: "q", label: "Quit" },
+                    ],
+                    .Performance => [
+                        tui.kit.KeyHint { key: "Left/Right", label: "Category" },
+                        tui.kit.KeyHint { key: "Tab", label: "Focus" },
+                        tui.kit.KeyHint { key: "p", label: "Pause" },
+                        tui.kit.KeyHint { key: "g", label: "Theme" },
+                        tui.kit.KeyHint { key: "q", label: "Quit" },
+                    ],
+                    .System => [
+                        tui.kit.KeyHint { key: "Tab", label: "Focus" },
+                        tui.kit.KeyHint { key: "r", label: "Refresh" },
+                        tui.kit.KeyHint { key: "p", label: "Pause" },
+                        tui.kit.KeyHint { key: "g", label: "Theme" },
+                        tui.kit.KeyHint { key: "q", label: "Quit" },
+                    ],
+                    .Help => [
+                        tui.kit.KeyHint { key: "1-4", label: "Tabs" },
+                        tui.kit.KeyHint { key: "Tab", label: "Focus" },
+                        tui.kit.KeyHint { key: "g", label: "Theme" },
+                        tui.kit.KeyHint { key: "q", label: "Quit" },
+                    ],
+                }
+            }
+        },
+    }
+    tui.kit.key_hints(mut v, "footer", hints)
+}

@@ -1,0 +1,470 @@
+namespace btop.ui
+
+priv fn ui_temp_color(temp_mc: i32, crit_mc: i32, pal: Palette) -> tui.Color {
+    if crit_mc > 0i32 && temp_mc >= crit_mc {
+        pal.danger
+    } else if temp_mc >= 80_000i32 {
+        pal.warn
+    } else {
+        pal.text
+    }
+}
+
+priv fn ui_sys_core_cols(cols: u64) -> u64 {
+    if cols >= 160u64 {
+        4u64
+    } else if cols >= 110u64 {
+        3u64
+    } else {
+        2u64
+    }
+}
+
+priv fn ui_sys_hardware(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, height: u64) {
+    let inner_h = ui_sub_sat(height, 2u64);
+    v.col_keyed(
+        "sys_hardware",
+        width: .Fill,
+        height: .fixed(height.to_u16()),
+        background: pal.raised,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: .x(1),
+    ) { v =>
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text("Hardware & OS", height: .fixed(1), foreground: pal.title, background: pal.raised, bold: true)
+            v.text_untrusted(
+                st.snapshot.hostname,
+                width: .Fill,
+                height: .fixed(1),
+                align: .End,
+                cut: .Right,
+                foreground: pal.quiet,
+                background: pal.raised,
+            )
+        }
+        if inner_h >= 2u64 {
+            let dur = btop.util.fmt_duration(st.snapshot.uptime_secs);
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("CPU", width: .fixed(4), height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+                v.text_untrusted(
+                    st.snapshot.cpu.model_name,
+                    width: .Fill,
+                    height: .fixed(1),
+                    cut: .Right,
+                    foreground: pal.text,
+                    background: pal.raised,
+                )
+                v.text("OS", width: .fixed(2), height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+                v.text_untrusted(
+                    st.snapshot.kernel_release,
+                    width: .fixed(14),
+                    height: .fixed(1),
+                    cut: .Right,
+                    foreground: pal.text,
+                    background: pal.raised,
+                )
+                v.text("up ${dur}", height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+            }
+        }
+        if inner_h >= 3u64 {
+            let cores = fmt_u64(st.snapshot.cpu.cores.len());
+            let freq = if st.snapshot.cpu.freq_mhz == 0u32 { "--" } else { "${st.snapshot.cpu.freq_mhz} MHz" };
+            let l1 = btop.util.fmt_load_x100(st.snapshot.cpu.load1_x100);
+            let l5 = btop.util.fmt_load_x100(st.snapshot.cpu.load5_x100);
+            let l15 = btop.util.fmt_load_x100(st.snapshot.cpu.load15_x100);
+            let info = "Cores ${cores} · ${freq} · Load ${l1} / ${l5} / ${l15}";
+            v.text(info, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+        }
+    }
+}
+
+priv fn ui_sys_core_cell(mut v: tui.View<btop.model.Msg>, core: btop.model.CpuCoreSample, pal: Palette) {
+    let label = "C${core.id}";
+    let value = btop.util.fmt_permille(core.busy_permille.to_u32());
+    let color = usage_color(core.busy_permille, pal);
+    v.row(width: .FillWeight(1), height: .fixed(1), gap: 1) { v =>
+        v.text(label, width: .fixed(4), height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+        v.text(value, width: .fixed(6), height: .fixed(1), align: .End, cut: .Right, foreground: pal.text, background: pal.raised)
+        v.progress(width: .Fill, permille: core.busy_permille, foreground: color, track_color: pal.track)
+    }
+}
+
+priv fn ui_sys_core_grid(
+    mut v: tui.View<btop.model.Msg>,
+    st: btop.model.AppState,
+    pal: Palette,
+    core_cols: u64,
+    content_rows: u64,
+) {
+    let n = st.snapshot.cpu.cores.len();
+    if content_rows == 0u64 || core_cols == 0u64 {
+        return
+    }
+    if n == 0u64 {
+        v.text("No per-core CPU data available.", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+        return
+    }
+    let cap = content_rows * core_cols;
+    let overflow = n > cap;
+    let shown = if overflow { cap - 1u64 } else { n };
+    let draw_cells = if overflow { cap } else { n };
+    let rows = (draw_cells + core_cols - 1u64) / core_cols;
+    for r in 0..rows {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            for c in 0..core_cols {
+                let idx = r * core_cols + c;
+                if idx < shown {
+                    ui_sys_core_cell(mut v, st.snapshot.cpu.cores[idx], pal)
+                } else if overflow && idx == shown {
+                    let more = n - shown;
+                    v.text("+${more} more", width: .FillWeight(1), height: .fixed(1), align: .Center, cut: .Right, foreground: pal.quiet, background: pal.raised)
+                } else {
+                    v.spacer(.FillWeight(1), .fixed(1))
+                }
+            }
+        }
+    }
+}
+
+priv fn ui_sys_memory_panel(
+    mut v: tui.View<btop.model.Msg>,
+    st: btop.model.AppState,
+    pal: Palette,
+    mid_h: u64,
+) {
+    let inner_h = ui_sub_sat(mid_h, 2u64);
+    let mem_rows = ui_sub_sat(inner_h, 1u64);
+    let total = st.snapshot.mem.total_kib;
+    let used_pm = st.snapshot.mem.used_permille;
+    let used_txt = btop.util.fmt_kib(st.snapshot.mem.used_kib);
+    let avail_txt = btop.util.fmt_kib(st.snapshot.mem.available_kib);
+    let cached_txt = btop.util.fmt_kib(st.snapshot.mem.cached_kib);
+    let buffers_txt = btop.util.fmt_kib(st.snapshot.mem.buffers_kib);
+    let free_txt = btop.util.fmt_kib(st.snapshot.mem.free_kib);
+    let swap_txt = if st.snapshot.mem.swap_total_kib == 0u64 {
+        "--"
+    } else {
+        btop.util.fmt_permille(st.snapshot.mem.swap_permille.to_u32())
+    };
+    let avail_pm = ui_ratio_permille(st.snapshot.mem.available_kib, total);
+    let cached_pm = ui_ratio_permille(st.snapshot.mem.cached_kib, total);
+    let buffers_pm = ui_ratio_permille(st.snapshot.mem.buffers_kib, total);
+    let free_pm = ui_ratio_permille(st.snapshot.mem.free_kib, total);
+    let used_pct = btop.util.fmt_permille(used_pm.to_u32());
+    v.col_keyed(
+        "sys_memory",
+        width: .FillWeight(1),
+        height: .Fill,
+        background: pal.raised,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: .x(1),
+    ) { v =>
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text("Memory & Swap", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
+            v.text(used_pct, height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+        }
+        if mem_rows >= 1u64 {
+            ui_bar_row(mut v, "Used", used_txt, used_pm, usage_color(used_pm, pal), pal)
+        }
+        if mem_rows >= 2u64 {
+            ui_bar_row(mut v, "Available", avail_txt, avail_pm, pal.ok, pal)
+        }
+        if mem_rows >= 3u64 {
+            ui_bar_row(mut v, "Cached", cached_txt, cached_pm, pal.accent, pal)
+        }
+        if mem_rows >= 4u64 {
+            ui_bar_row(mut v, "Swap", swap_txt, st.snapshot.mem.swap_permille, usage_color(st.snapshot.mem.swap_permille, pal), pal)
+        }
+        if mem_rows >= 5u64 {
+            ui_bar_row(mut v, "Buffers", buffers_txt, buffers_pm, pal.link, pal)
+        }
+        if mem_rows >= 6u64 {
+            ui_bar_row(mut v, "Free", free_txt, free_pm, pal.quiet, pal)
+        }
+    }
+}
+
+priv fn ui_sys_cores_panel(
+    mut v: tui.View<btop.model.Msg>,
+    st: btop.model.AppState,
+    pal: Palette,
+    mid_h: u64,
+    cols: u64,
+) {
+    let inner_h = ui_sub_sat(mid_h, 2u64);
+    let content_rows = ui_sub_sat(inner_h, 1u64);
+    let core_cols = ui_sys_core_cols(cols);
+    let core_n = fmt_u64(st.snapshot.cpu.cores.len());
+    v.col_keyed(
+        "sys_cores",
+        width: .FillWeight(1),
+        height: .Fill,
+        background: pal.raised,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: .x(1),
+    ) { v =>
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text("CPU Cores", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
+            v.text("${core_n} cores", height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+        }
+        ui_sys_core_grid(mut v, st, pal, core_cols, content_rows)
+    }
+}
+
+priv fn ui_sys_sensors(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, content_rows: u64) {
+    let n = st.snapshot.sensors.len();
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+        v.text("Thermal Sensors", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
+        v.text(fmt_u64(n), height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+    }
+    if content_rows == 0u64 {
+        return
+    }
+    if n == 0u64 {
+        v.text("No sensors detected", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+        return
+    }
+    let shown = if n > content_rows { content_rows - 1u64 } else { n };
+    for i in 0..shown {
+        let sensor = st.snapshot.sensors[i];
+        let temp_txt = btop.util.fmt_temp_mc(sensor.temp_mc);
+        let temp_fg = ui_temp_color(sensor.temp_mc, sensor.crit_mc, pal);
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text_untrusted(sensor.label, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.raised)
+            v.text(temp_txt, width: .fixed(6), height: .fixed(1), align: .End, cut: .Right, foreground: temp_fg, background: pal.raised)
+        }
+    }
+    if n > shown {
+        let more = n - shown;
+        v.text("+${more} more", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+    }
+}
+
+priv fn ui_sys_disks(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, content_rows: u64) {
+    let n = st.snapshot.disk.devices.len();
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+        v.text("Disk Devices", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
+        v.text(fmt_u64(n), height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+    }
+    if content_rows == 0u64 {
+        return
+    }
+    if n == 0u64 {
+        v.text("No disk devices", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+        return
+    }
+    let shown = if n > content_rows { content_rows - 1u64 } else { n };
+    for i in 0..shown {
+        let dev = st.snapshot.disk.devices[i];
+        let r = fmt_rate_short(dev.read_bps);
+        let w = fmt_rate_short(dev.write_bps);
+        let val = "R${r} W${w}";
+        let val_fg = usage_color(dev.busy_permille, pal);
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text_untrusted(dev.name, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.raised)
+            v.text(val, height: .fixed(1), foreground: val_fg, background: pal.raised)
+        }
+    }
+    if n > shown {
+        let more = n - shown;
+        v.text("+${more} more", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+    }
+}
+
+priv fn ui_sys_net(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, content_rows: u64) {
+    let n = st.snapshot.net.interfaces.len();
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+        v.text("Network Interfaces", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
+        v.text(fmt_u64(n), height: .fixed(1), foreground: pal.quiet, background: pal.raised)
+    }
+    if content_rows == 0u64 {
+        return
+    }
+    if n == 0u64 {
+        v.text("No network interfaces", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+        return
+    }
+    let shown = if n > content_rows { content_rows - 1u64 } else { n };
+    for i in 0..shown {
+        let iface = st.snapshot.net.interfaces[i];
+        let state_txt = if iface.is_up { "up" } else { "down" };
+        let state_fg = if iface.is_up { pal.ok } else { pal.quiet };
+        let rx = fmt_rate_short(iface.rx_bps);
+        let tx = fmt_rate_short(iface.tx_bps);
+        let val = "${state_txt} ${rx}/${tx}";
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text_untrusted(iface.name, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.raised)
+            v.text(val, width: .fixed(14), height: .fixed(1), align: .End, cut: .Right, foreground: state_fg, background: pal.raised)
+        }
+    }
+    if n > shown {
+        let more = n - shown;
+        v.text("+${more} more", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+    }
+}
+
+priv fn ui_sys_self_perf(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, height: u64) {
+    let inner_h = ui_sub_sat(height, 2u64);
+    let procs = fmt_u64(ui_total_procs(st));
+    let threads = fmt_u64(st.snapshot.total_threads.to_u64());
+    let refresh = fmt_interval_ms(st.refresh_ms);
+    let sample_us = fmt_u64(st.snapshot.sample_us);
+    let render_us = fmt_u64(st.last_render_us);
+    let metrics = "Sample ${sample_us}µs · Render ${render_us}µs · Refresh ${refresh} · ${procs} processes · ${threads} threads";
+    v.col_keyed(
+        "sys_self",
+        width: .Fill,
+        height: .fixed(height.to_u16()),
+        background: pal.raised,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: .x(1),
+    ) { v =>
+        if inner_h >= 2u64 {
+            v.text("blood-top self-performance", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.raised, bold: true)
+        }
+        v.text(metrics, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.quiet, background: pal.raised)
+    }
+}
+
+priv fn ui_draw_system(
+    mut v: tui.View<btop.model.Msg>,
+    st: btop.model.AppState,
+    pal: Palette,
+    content_h: u64,
+    cols: u64,
+) {
+    let compact = content_h < 22u64;
+    let hw_h: u64 = if content_h >= 30u64 { 5u64 } else if compact { 3u64 } else { 4u64 };
+    let mid_h: u64 = if content_h >= 30u64 { 10u64 } else if compact { 5u64 } else { 7u64 };
+    let self_h: u64 = if compact { 3u64 } else { 4u64 };
+    let used = hw_h + mid_h + self_h;
+    let lower_h = if content_h > used { content_h - used } else { 0u64 };
+    let lower_inner = ui_sub_sat(lower_h, 2u64);
+    let lower_rows = ui_sub_sat(lower_inner, 1u64);
+    v.col_keyed("sys_root", width: .Fill, height: .Fill, gap: 0, padding: .x(1)) { v =>
+        ui_sys_hardware(mut v, st, pal, hw_h)
+        v.row_keyed("sys_mid", width: .Fill, height: .fixed(mid_h.to_u16()), gap: 1) { v =>
+            ui_sys_cores_panel(mut v, st, pal, mid_h, cols)
+            ui_sys_memory_panel(mut v, st, pal, mid_h)
+        }
+        if lower_h > 0u64 {
+            v.row_keyed("sys_lower", width: .Fill, height: .fixed(lower_h.to_u16()), gap: 1) { v =>
+                v.col_keyed(
+                    "sys_sensors_box",
+                    width: .FillWeight(1),
+                    height: .Fill,
+                    background: pal.raised,
+                    border: .Rounded,
+                    border_color: pal.border,
+                    padding: .x(1),
+                ) { v =>
+                    ui_sys_sensors(mut v, st, pal, lower_rows)
+                }
+                v.col_keyed(
+                    "sys_disks_box",
+                    width: .FillWeight(1),
+                    height: .Fill,
+                    background: pal.raised,
+                    border: .Rounded,
+                    border_color: pal.border,
+                    padding: .x(1),
+                ) { v =>
+                    ui_sys_disks(mut v, st, pal, lower_rows)
+                }
+                v.col_keyed(
+                    "sys_net_box",
+                    width: .FillWeight(1),
+                    height: .Fill,
+                    background: pal.raised,
+                    border: .Rounded,
+                    border_color: pal.border,
+                    padding: .x(1),
+                ) { v =>
+                    ui_sys_net(mut v, st, pal, lower_rows)
+                }
+            }
+        }
+        ui_sys_self_perf(mut v, st, pal, self_h)
+    }
+}
+
+priv fn ui_help_heading(mut v: tui.View<btop.model.Msg>, title: str, pal: Palette) {
+    v.text(title, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, background: pal.base, bold: true)
+}
+
+priv fn ui_help_line(mut v: tui.View<btop.model.Msg>, key: str, label: str, pal: Palette) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+        v.text(key, width: .fixed(10), height: .fixed(1), cut: .Right, foreground: pal.accent, background: pal.base, bold: true)
+        v.text(label, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text, background: pal.base)
+    }
+}
+
+priv fn ui_help_left(mut v: tui.View<btop.model.Msg>, pal: Palette) {
+    ui_help_heading(mut v, "Navigation", pal)
+    ui_help_line(mut v, "1-4", "Switch between tabs", pal)
+    ui_help_line(mut v, "Tab", "Move keyboard focus", pal)
+    ui_help_line(mut v, "Shift+Tab", "Move focus backward", pal)
+    ui_help_line(mut v, "Esc", "Close modal or clear search", pal)
+    v.spacer(.Fill, .fixed(1))
+    ui_help_heading(mut v, "Processes", pal)
+    ui_help_line(mut v, "/", "Focus process search", pal)
+    ui_help_line(mut v, "t", "Toggle tree view", pal)
+    ui_help_line(mut v, "u", "Only my processes", pal)
+    ui_help_line(mut v, "k", "Show kernel threads", pal)
+    ui_help_line(mut v, "s", "Sort by column", pal)
+    ui_help_line(mut v, "Enter", "Inspect selected process", pal)
+    ui_help_line(mut v, "e", "End task (SIGTERM)", pal)
+    ui_help_line(mut v, "K", "Force kill (SIGKILL)", pal)
+    ui_help_line(mut v, "Space", "Pause or resume refresh", pal)
+    ui_help_line(mut v, "r", "Refresh snapshot now", pal)
+}
+
+priv fn ui_help_right(mut v: tui.View<btop.model.Msg>, pal: Palette) {
+    ui_help_heading(mut v, "Performance", pal)
+    ui_help_line(mut v, "Left/Right", "Switch category", pal)
+    ui_help_line(mut v, "Tab", "Move focus to controls", pal)
+    ui_help_line(mut v, "Click", "Pick a category card", pal)
+    v.spacer(.Fill, .fixed(1))
+    ui_help_heading(mut v, "Global & Accessibility", pal)
+    ui_help_line(mut v, "p", "Pause or resume sampling", pal)
+    ui_help_line(mut v, "g", "Cycle theme (Dark/Light/HC)", pal)
+    ui_help_line(mut v, "r", "Refresh now", pal)
+    ui_help_line(mut v, "1-4", "Switch tabs", pal)
+    ui_help_line(mut v, "q", "Quit", pal)
+    ui_help_line(mut v, "Ctrl+C", "Quit immediately", pal)
+    v.spacer(.Fill, .fixed(1))
+    ui_help_heading(mut v, "Mouse Support", pal)
+    ui_help_line(mut v, "Click", "Tabs, cards, and buttons", pal)
+    ui_help_line(mut v, "Header", "Click column to sort", pal)
+    ui_help_line(mut v, "Row", "Click process to inspect", pal)
+    ui_help_line(mut v, "Backdrop", "Click outside modal", pal)
+}
+
+priv fn ui_draw_help(mut v: tui.View<btop.model.Msg>, pal: Palette, cols: u64) {
+    v.col_keyed("help_root", width: .Fill, height: .Fill, gap: 0, padding: .x(1)) { v =>
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text("Help & Key Reference", height: .fixed(1), foreground: pal.title, background: pal.base, bold: true)
+            v.spacer(.Fill, .fixed(1))
+            v.text("blood-top", height: .fixed(1), foreground: pal.quiet, background: pal.base)
+        }
+        if cols >= 72u64 {
+            v.row(width: .Fill, height: .Fill, gap: 2) { v =>
+                v.col(width: .FillWeight(1), height: .Fill, gap: 0) { v =>
+                    ui_help_left(mut v, pal)
+                }
+                v.col(width: .FillWeight(1), height: .Fill, gap: 0) { v =>
+                    ui_help_right(mut v, pal)
+                }
+            }
+        } else {
+            v.scroll("help_scroll", width: .Fill, height: .Fill, focusable: true, scrollbar: true) { v =>
+                ui_help_left(mut v, pal)
+                ui_help_right(mut v, pal)
+            }
+        }
+    }
+}
