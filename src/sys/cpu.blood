@@ -58,6 +58,9 @@ priv fn permille_of(delta: u64, total: u64) -> u16 {
 }
 
 priv fn compute_cpu_permille(cur: CpuTicks, prev: CpuTicks) -> (u16, u16, u16, u16) {
+    if cur.total() < prev.total() {
+        return (0, 0, 0, 0)
+    }
     let d_user = cur.user.saturating_sub(prev.user)
     let d_nice = cur.nice.saturating_sub(prev.nice)
     let d_system = cur.system.saturating_sub(prev.system)
@@ -258,7 +261,14 @@ priv fn value_range_after_colon(buf: [u8], line_start: u64, line_end: u64) -> Op
     if colon >= line_end {
         return Option<(u64, u64)>.None
     }
-    let (s, e) = next_token_in(buf, colon + 1, line_end)
+    let s: u64 = colon + 1
+    while s < line_end && is_ws(buf[s]) {
+        s += 1
+    }
+    let e: u64 = line_end
+    while e > s && is_ws(buf[e - 1]) {
+        e -= 1
+    }
     if s < e {
         Option<(u64, u64)>.Some((s, e))
     } else {

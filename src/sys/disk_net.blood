@@ -114,36 +114,33 @@ pub fn DiskState.sample(mut st: DiskState, buf: [u8], dt_ns: u64) -> btop.model.
                         let sectors_read: u64 = 0
                         let sectors_written: u64 = 0
                         let io_ms: u64 = 0
-                        let ok: bool = true
-                        for idx in 1..=11 {
+                        let ok: bool = for idx in 1..=11 {
                             let (s, e) = next_token_in(buf, at, line_end)
                             if s >= e {
-                                ok = false
-                                break
+                                break false
                             }
                             if idx == 3 {
                                 if parse_u64_range(buf, s, e) is .Some(v) {
                                     sectors_read = v
                                 } else {
-                                    ok = false
-                                    break
+                                    break false
                                 }
                             } else if idx == 7 {
                                 if parse_u64_range(buf, s, e) is .Some(v) {
                                     sectors_written = v
                                 } else {
-                                    ok = false
-                                    break
+                                    break false
                                 }
                             } else if idx == 10 {
                                 if parse_u64_range(buf, s, e) is .Some(v) {
                                     io_ms = v
                                 } else {
-                                    ok = false
-                                    break
+                                    break false
                                 }
                             }
                             at = e
+                        } else {
+                            true
                         }
                         if ok {
                             let name = bytes_slice_str(buf, name_s, name_e)
