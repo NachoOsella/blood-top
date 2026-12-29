@@ -6,17 +6,26 @@ pub struct SensorDesc {
     pub crit_mc: i32 = 0
 }
 
-pub struct GpuDesc {
+pub struct GpuState {
     pub available: bool = false
     pub name: str = ""
+    pub driver: str = ""
     pub busy_path: str = ""
+    pub idle_paths: Vec<str> = []
+    pub prev_idle_ms: Vec<u64> = []
+    pub has_prev_idle: bool = false
+    pub freq_path: str = ""
+    pub max_freq_path: str = ""
+    pub freq_in_hz: bool = false
+    pub idle_status_path: str = ""
     pub vram_used_path: str = ""
     pub vram_total_path: str = ""
+    pub power_path: str = ""
     pub temp_path: str = ""
 }
 
-pub fn GpuDesc.absent() -> GpuDesc {
-    GpuDesc {}
+pub fn GpuState.absent() -> GpuState {
+    GpuState {}
 }
 
 priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -61,11 +70,22 @@ priv fn extract_line_value(text: [u8], key: str) -> str {
     ""
 }
 
-priv fn gpu_label(vendor: u64, driver: str) -> str {
-    let base: str = if vendor == 0x1002 {
-        "AMD GPU"
-    } else if vendor == 0x8086 {
-        "Intel GPU"
+/// Returns a friendly GPU label using vendor/device PCI IDs and driver name.
+priv fn gpu_label(vendor: u64, device_id: u64, driver: str) -> str {
+    let base: str = if vendor == 0x8086 {
+        if device_id == 0x64a0 || device_id == 0x64b0 || device_id == 0x6420 {
+            "Intel Arc 130V/140V Graphics"
+        } else if device_id == 0x7d55 || device_id == 0x7d45 {
+            "Intel Arc Graphics (Meteor Lake)"
+        } else if device_id == 0x7d51 || device_id == 0x7d67 {
+            "Intel Arc Graphics (Arrow Lake)"
+        } else if device_id == 0xe20b || device_id == 0xe20c {
+            "Intel Arc B-Series Graphics"
+        } else {
+            "Intel GPU"
+        }
+    } else if vendor == 0x1002 {
+        "AMD Radeon GPU"
     } else if vendor == 0x10de {
         "NVIDIA GPU"
     } else {
@@ -75,6 +95,52 @@ priv fn gpu_label(vendor: u64, driver: str) -> str {
         "$base ($driver)"
     } else {
         base
+    }
+}
+
+/// Converts an idle residency counter delta into busy permille (`0..=1000`).
+priv fn compute_idle_busy_permille(prev_idle_ms: u64, cur_idle_ms: u64, dt_ns: u64) -> u16 {
+    let dt_ms = dt_ns / 1_000_000
+    if dt_ms == 0 || cur_idle_ms < prev_idle_ms {
+        return 0
+    }
+    let delta_idle = cur_idle_ms - prev_idle_ms
+    let busy_ms: u64 = if dt_ms > delta_idle { dt_ms - delta_idle } else { 0 }
+    clamp_permille(busy_ms.saturating_mul(1000) / dt_ms)
+}
+
+priv fn format_idle_status(raw: str) -> str {
+    let s = raw.trim()
+    if s == "gt-c6" {
+        "Idle (C6)"
+    } else if s == "gt-c0" {
+        "Active (C0)"
+    } else if s.len() > 0 {
+        s
+    } else {
+        ""
+    }
+}
+
+priv fn fallback_gpu_temp_mc(sensors: [btop.model.SensorSample]) -> i32 {
+    for s in sensors {
+        if s.label == "Package id 0" && s.temp_mc > 0 {
+            return s.temp_mc
+        }
+    }
+    for s in sensors {
+        if (s.label == "x86_pkg_temp" || s.label == "TCPU") && s.temp_mc > 0 {
+            return s.temp_mc
+        }
+    }
+    0
+}
+
+priv fn clamp_u32_from_u64(v: u64) -> u32 {
+    if v > 4_294_967_295 {
+        4_294_967_295
+    } else {
+        v.to_u32()
     }
 }
 
@@ -129,9 +195,19 @@ priv fn discover_sensors() -> Vec<SensorDesc> needs { std.sys.Fs } {
     out
 }
 
+priv fn first_existing_path(a: str, b: str) -> str needs { std.sys.Fs } {
+    if path_exists(a) {
+        a.clone()
+    } else if path_exists(b) {
+        b.clone()
+    } else {
+        ""
+    }
+}
+
 /// Discovers the first DRM GPU device and its readable sysfs telemetry files once.
-priv fn discover_gpu() -> GpuDesc needs { std.sys.Fs } {
-    let out = GpuDesc.absent()
+priv fn discover_gpu() -> GpuState needs { std.sys.Fs } {
+    let out = GpuState.absent()
     let entries: Vec<std.sys.DirEntry> = try {
         std.sys.Fs.list("/sys/class/drm")?
     } catch {
@@ -152,15 +228,82 @@ priv fn discover_gpu() -> GpuDesc needs { std.sys.Fs } {
                 let dev_dir: str = "$card_dir/device"
                 if path_exists(dev_dir) {
                     let vendor = parse_hex_text(read_path_text("$dev_dir/vendor"))
+                    let device_id = parse_hex_text(read_path_text("$dev_dir/device"))
                     let uevent = read_path_text("$dev_dir/uevent")
                     let driver = extract_line_value(uevent, "DRIVER")
+                    let prod = read_path_text_trimmed("$dev_dir/product_name")
+                    let lbl = if prod.len() > 0 { prod } else { read_path_text_trimmed("$dev_dir/label") }
+                    let name = if lbl.len() > 0 {
+                        if driver.len() > 0 { "$lbl ($driver)" } else { lbl }
+                    } else {
+                        gpu_label(vendor, device_id, driver)
+                    }
+
                     let busy_p: str = "$dev_dir/gpu_busy_percent"
+                    let has_busy = path_exists(busy_p)
+                    let idle_paths: Vec<str> = []
+                    let xe_gt0 = "$dev_dir/tile0/gt0/gtidle/idle_residency_ms"
+                    let xe_gt1 = "$dev_dir/tile0/gt1/gtidle/idle_residency_ms"
+                    if !has_busy {
+                        if path_exists(xe_gt0) {
+                            idle_paths.push(xe_gt0)
+                        }
+                        if path_exists(xe_gt1) {
+                            idle_paths.push(xe_gt1)
+                        }
+                        if idle_paths.len() == 0 {
+                            let i915_rc6 = first_existing_path(
+                                "$card_dir/gt/gt0/rc6_residency_ms",
+                                "$card_dir/power/rc6_residency_ms",
+                            )
+                            if i915_rc6.len() > 0 {
+                                idle_paths.push(i915_rc6)
+                            }
+                        }
+                    }
+
+                    let prev_idle_ms: Vec<u64> = []
+                    for _ in 0..idle_paths.len() {
+                        prev_idle_ms.push(0)
+                    }
+
                     let used_p: str = "$dev_dir/mem_info_vram_used"
                     let total_p: str = "$dev_dir/mem_info_vram_total"
-                    let has_busy = path_exists(busy_p)
                     let has_used = path_exists(used_p)
                     let has_total = path_exists(total_p)
+
+                    let freq_p: str = ""
+                    let max_freq_p: str = ""
+                    let freq_in_hz = false
+                    let idle_status_p: str = ""
+
+                    let xe_act = "$dev_dir/tile0/gt0/freq0/act_freq"
+                    if path_exists(xe_act) {
+                        freq_p = xe_act
+                        max_freq_p = first_existing_path(
+                            "$dev_dir/tile0/gt0/freq0/max_freq",
+                            "$dev_dir/tile0/gt0/freq0/rp0_freq",
+                        )
+                        let st_p = "$dev_dir/tile0/gt0/gtidle/idle_status"
+                        if path_exists(st_p) {
+                            idle_status_p = st_p
+                        }
+                    } else {
+                        let i915_act = first_existing_path(
+                            "$card_dir/gt_act_freq_mhz",
+                            "$card_dir/gt/gt0/rps_act_freq_mhz",
+                        )
+                        if i915_act.len() > 0 {
+                            freq_p = i915_act
+                            max_freq_p = first_existing_path(
+                                "$card_dir/gt_max_freq_mhz",
+                                "$card_dir/gt/gt0/rps_max_freq_mhz",
+                            )
+                        }
+                    }
+
                     let temp_p: str = ""
+                    let power_p: str = ""
                     let hw_dir: str = "$dev_dir/hwmon"
                     let hw_entries: Vec<std.sys.DirEntry> = try {
                         std.sys.Fs.list(hw_dir)?
@@ -169,20 +312,44 @@ priv fn discover_gpu() -> GpuDesc needs { std.sys.Fs } {
                     }
                     for h in hw_entries {
                         if h.name.starts_with("hwmon") {
-                            let cand: str = "$hw_dir/${h.name}/temp1_input"
-                            if path_exists(cand) {
-                                temp_p = cand
-                                break
+                            let hdir = "$hw_dir/${h.name}"
+                            if temp_p.len() == 0 {
+                                let cand = "$hdir/temp1_input"
+                                if path_exists(cand) {
+                                    temp_p = cand
+                                }
+                            }
+                            if power_p.len() == 0 {
+                                power_p = first_existing_path("$hdir/power1_average", "$hdir/power1_input")
+                            }
+                            if freq_p.len() == 0 {
+                                let fcand = "$hdir/freq1_input"
+                                if path_exists(fcand) {
+                                    freq_p = fcand
+                                    freq_in_hz = true
+                                }
                             }
                         }
                     }
+
                     best_num = num
-                    out.available = true
-                    out.name = gpu_label(vendor, driver)
-                    out.busy_path = if has_busy { busy_p } else { "" }
-                    out.vram_used_path = if has_used { used_p } else { "" }
-                    out.vram_total_path = if has_total { total_p } else { "" }
-                    out.temp_path = temp_p
+                    out = GpuState {
+                        available: true
+                        name
+                        driver
+                        busy_path: if has_busy { busy_p } else { "" }
+                        idle_paths
+                        prev_idle_ms
+                        has_prev_idle: false
+                        freq_path: freq_p
+                        max_freq_path: max_freq_p
+                        freq_in_hz
+                        idle_status_path: idle_status_p
+                        vram_used_path: if has_used { used_p } else { "" }
+                        vram_total_path: if has_total { total_p } else { "" }
+                        power_path: power_p
+                        temp_path: temp_p
+                    }
                 }
             }
         }
@@ -211,16 +378,23 @@ priv fn sample_sensors(descs: [SensorDesc], mut buf: std.bytes.Bytes) -> Vec<bto
     out
 }
 
-/// Reads the discovered GPU's busy, VRAM, and temperature values using a reused buffer.
-priv fn sample_gpu(desc: GpuDesc, mut buf: std.bytes.Bytes) -> btop.model.GpuSnapshot needs { std.sys.Fs } {
+/// Reads the discovered GPU's busy %, clocks, idle state, VRAM, power, and temperature.
+priv fn sample_gpu(
+    mut state: GpuState,
+    dt_ns: u64,
+    sensors: [btop.model.SensorSample],
+    mut buf: std.bytes.Bytes,
+) -> btop.model.GpuSnapshot needs { std.sys.Fs } {
     let out = btop.model.GpuSnapshot {}
-    if !desc.available {
+    if !state.available {
         return out
     }
     out.available = true
-    out.name = desc.name.clone()
-    if desc.busy_path.len() > 0 {
-        if read_path_into(desc.busy_path, mut buf) {
+    out.name = state.name.clone()
+    out.driver = state.driver.clone()
+
+    if state.busy_path.len() > 0 {
+        if read_path_into(state.busy_path, mut buf) {
             let b = buf.view_of()
             let (s, e) = next_token(b, 0)
             if s < e {
@@ -229,27 +403,79 @@ priv fn sample_gpu(desc: GpuDesc, mut buf: std.bytes.Bytes) -> btop.model.GpuSna
                 }
             }
         }
+    } else if state.idle_paths.len() > 0 {
+        let best_busy: u16 = 0
+        let any_read = false
+        for i in 0..state.idle_paths.len() {
+            if read_path_into(state.idle_paths[i], mut buf) {
+                if parse_first_u64_trimmed(buf.view_of()) is .Some(cur_ms) {
+                    any_read = true
+                    if state.has_prev_idle && dt_ns > 0 {
+                        let busy = compute_idle_busy_permille(state.prev_idle_ms[i], cur_ms, dt_ns)
+                        if busy > best_busy {
+                            best_busy = busy
+                        }
+                    }
+                    state.prev_idle_ms[i] = cur_ms
+                }
+            }
+        }
+        if any_read {
+            state.has_prev_idle = true
+        }
+        out.busy_permille = best_busy
     }
-    if desc.vram_used_path.len() > 0 {
-        if read_path_into(desc.vram_used_path, mut buf) {
+
+    if state.freq_path.len() > 0 {
+        if read_path_into(state.freq_path, mut buf) {
+            if parse_first_u64_trimmed(buf.view_of()) is .Some(raw_f) {
+                let mhz = if state.freq_in_hz { raw_f / 1_000_000 } else { raw_f }
+                out.freq_mhz = clamp_u32_from_u64(mhz)
+            }
+        }
+    }
+    if state.max_freq_path.len() > 0 {
+        if read_path_into(state.max_freq_path, mut buf) {
+            if parse_first_u64_trimmed(buf.view_of()) is .Some(raw_m) {
+                out.max_freq_mhz = clamp_u32_from_u64(raw_m)
+            }
+        }
+    }
+    if state.idle_status_path.len() > 0 {
+        if read_path_into(state.idle_status_path, mut buf) {
+            let txt = bytes_slice_str(buf.view_of(), 0, buf.len())
+            out.idle_state = format_idle_status(txt)
+        }
+    }
+    if state.vram_used_path.len() > 0 {
+        if read_path_into(state.vram_used_path, mut buf) {
             if parse_first_u64_trimmed(buf.view_of()) is .Some(v) {
                 out.vram_used_bytes = v
             }
         }
     }
-    if desc.vram_total_path.len() > 0 {
-        if read_path_into(desc.vram_total_path, mut buf) {
+    if state.vram_total_path.len() > 0 {
+        if read_path_into(state.vram_total_path, mut buf) {
             if parse_first_u64_trimmed(buf.view_of()) is .Some(v) {
                 out.vram_total_bytes = v
             }
         }
     }
-    if desc.temp_path.len() > 0 {
-        if read_path_into(desc.temp_path, mut buf) {
+    if state.power_path.len() > 0 {
+        if read_path_into(state.power_path, mut buf) {
+            if parse_first_u64_trimmed(buf.view_of()) is .Some(uw) {
+                out.power_mw = clamp_u32_from_u64(uw / 1000)
+            }
+        }
+    }
+    if state.temp_path.len() > 0 {
+        if read_path_into(state.temp_path, mut buf) {
             if parse_first_i64_trimmed(buf.view_of()) is .Some(v) {
                 out.temp_mc = clamp_i32(v)
             }
         }
+    } else if state.vram_total_path.len() == 0 {
+        out.temp_mc = fallback_gpu_temp_mc(sensors)
     }
     out
 }

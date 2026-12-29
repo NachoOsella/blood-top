@@ -414,3 +414,33 @@ test "linux collector live sample" {
         assert self_uid() == parse_proc_status_uid(status)
     }
 }
+
+test "gpu idle residency delta and friendly PCI labels" {
+    assert compute_idle_busy_permille(1000, 1500, 1_000_000_000) == 500
+    assert compute_idle_busy_permille(1000, 2000, 1_000_000_000) == 0
+    assert compute_idle_busy_permille(1000, 1000, 1_000_000_000) == 1000
+    assert compute_idle_busy_permille(1000, 2500, 1_000_000_000) == 0
+    assert compute_idle_busy_permille(2000, 1000, 1_000_000_000) == 0
+    assert compute_idle_busy_permille(1000, 1500, 0) == 0
+    assert format_idle_status("gt-c6\n") == "Idle (C6)"
+    assert format_idle_status("gt-c0") == "Active (C0)"
+    assert gpu_label(0x8086, 0x64a0, "xe") == "Intel Arc 130V/140V Graphics (xe)"
+    assert gpu_label(0x1002, 0x744c, "amdgpu") == "AMD Radeon GPU (amdgpu)"
+    assert gpu_label(0x10de, 0x2684, "nvidia") == "NVIDIA GPU (nvidia)"
+}
+
+test "linux collector discovers live GPU telemetry when DRM is present" {
+    provide { std.sys.SystemFs } {
+        let c = LinuxCollector.open()
+        let _s1 = c.sample()
+        let s2 = c.sample()
+        assert s2.timestamp_ns > 0
+        if std.sys.Fs.exists("/sys/class/drm/card0/device") ?? false {
+            assert s2.gpu.available
+            assert s2.gpu.name.len() > 0
+            assert s2.gpu.max_freq_mhz > 0 || s2.gpu.vram_total_bytes > 0
+            assert s2.gpu.temp_mc > 0 || s2.sensors.len() == 0
+        }
+        LinuxCollector.close(move c)
+    }
+}

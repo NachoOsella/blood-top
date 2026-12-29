@@ -14,7 +14,7 @@ pub linear struct LinuxCollector {
     priv fd_netdev: Option<std.os.Fd>
     priv scratch: std.bytes.Bytes
     priv sensors: Vec<SensorDesc>
-    priv gpu: GpuDesc
+    priv gpu: GpuState
     priv hostname: str
     priv kernel_release: str
     priv cpu_model: str
@@ -109,7 +109,7 @@ pub fn LinuxCollector.sample(mut c: LinuxCollector) -> btop.model.SystemSnapshot
         snap.net.interfaces[i].is_up = up
     }
     snap.sensors = sample_sensors(c.sensors, mut c.scratch)
-    snap.gpu = sample_gpu(c.gpu, mut c.scratch)
+    snap.gpu = sample_gpu(mut c.gpu, dt_ns, snap.sensors, mut c.scratch)
     let ncpus = snap.cpu.cores.len()
     let total_delta = c.cpu_state.last_total_delta
     let ps = c.procs.sample(total_delta, ncpus)

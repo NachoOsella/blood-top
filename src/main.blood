@@ -95,6 +95,24 @@ priv fn run_once(opts: btop.model.CliOptions) -> u8 needs { std.sys.Fs, std.sys.
     let rx = btop.util.fmt_rate(s.net.total_rx_bps)
     let tx = btop.util.fmt_rate(s.net.total_tx_bps)
     out.push("DISK: R $dr  W $dw   NET: RX $rx  TX $tx\n")
+    if s.gpu.available {
+        let gpct = btop.util.fmt_permille(s.gpu.busy_permille.to_u32())
+        let gname = terminal.sanitize(s.gpu.name)
+        out.push("GPU: $gpct ($gname")
+        if s.gpu.max_freq_mhz > 0 {
+            out.push(", ${s.gpu.freq_mhz}/${s.gpu.max_freq_mhz} MHz")
+        }
+        if s.gpu.vram_total_bytes > 0 {
+            out.push(", VRAM ${btop.util.fmt_bytes(s.gpu.vram_used_bytes)}/${btop.util.fmt_bytes(s.gpu.vram_total_bytes)}")
+        }
+        if s.gpu.temp_mc > 0 {
+            out.push(", ${btop.util.fmt_temp_mc(s.gpu.temp_mc)}")
+        }
+        if !s.gpu.idle_state.is_empty() {
+            out.push(", ${terminal.sanitize(s.gpu.idle_state)}")
+        }
+        out.push(")\n")
+    }
     out.push("PROCS: ${s.total_procs} total, ${s.running_procs} running, ${s.total_threads} threads\n\n")
     out.push("   PID  CPU%     MEM    TIME  STATE       NAME\n")
 

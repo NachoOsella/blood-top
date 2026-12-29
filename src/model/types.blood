@@ -3,12 +3,13 @@ namespace btop.model
 /// Default number of historical samples retained for charts.
 pub const HISTORY_CAP: u64 = 120
 
-/// Canvas tag constants shared between layout declarations and Braille canvas painting.
+/// Canvas tag constants shared between layout declarations and chart canvas painting.
 pub const CANVAS_PERF_MAIN: u32 = 1
 pub const CANVAS_CPU_SPARK: u32 = 2
 pub const CANVAS_MEM_SPARK: u32 = 3
 pub const CANVAS_DISK_SPARK: u32 = 4
 pub const CANVAS_NET_SPARK: u32 = 5
+pub const CANVAS_GPU_SPARK: u32 = 6
 
 /// Fixed-capacity ring buffer for chart histories (zero steady-state allocations).
 pub struct RingBuf {
@@ -152,10 +153,15 @@ pub struct SensorSample {
 pub struct GpuSnapshot {
     pub available: bool = false
     pub name: str = ""
+    pub driver: str = ""
     pub busy_permille: u16 = 0
+    pub freq_mhz: u32 = 0
+    pub max_freq_mhz: u32 = 0
     pub vram_used_bytes: u64 = 0
     pub vram_total_bytes: u64 = 0
     pub temp_mc: i32 = 0
+    pub power_mw: u32 = 0
+    pub idle_state: str = ""
 }
 
 /// Plain-English process state.
