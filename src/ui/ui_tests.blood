@@ -1,0 +1,848 @@
+namespace btop.ui
+
+priv fn ui_test_history() -> btop.model.HistoryState {
+    let h = btop.model.HistoryState.new(64u64);
+    for i in 0..64u64 {
+        h.cpu_total.data[i] = 200u64 + (i % 8u64) * 80u64;
+        h.mem_permille.data[i] = 350u64 + (i % 5u64) * 40u64;
+        h.disk_read.data[i] = 2048u64 + (i % 4u64) * 1024u64;
+        h.disk_write.data[i] = 1024u64 + (i % 3u64) * 512u64;
+        h.net_rx.data[i] = 4096u64 + (i % 6u64) * 2048u64;
+        h.net_tx.data[i] = 1024u64 + (i % 4u64) * 1024u64;
+        h.gpu_busy.data[i] = 100u64 + (i % 7u64) * 100u64;
+    }
+    h.cpu_total.len = 64u64;
+    h.mem_permille.len = 64u64;
+    h.disk_read.len = 64u64;
+    h.disk_write.len = 64u64;
+    h.net_rx.len = 64u64;
+    h.net_tx.len = 64u64;
+    h.gpu_busy.len = 64u64;
+    h
+}
+
+priv fn ui_test_snapshot() -> btop.model.SystemSnapshot {
+    let procs: Vec<btop.model.ProcInfo> = Vec.with_capacity<btop.model.ProcInfo>(64u64);
+    procs.push(btop.model.ProcInfo {
+        pid: 1234u32
+        ppid: 1u32
+        uid: 1000u32
+        user: "alice"
+        name: "firefox"
+        cmdline: "firefox --profile /tmp/profile"
+        state: .Running
+        cpu_permille: 125u32
+        rss_kib: 524_288u64
+        vsize_kib: 2_097_152u64
+        threads: 8u32
+        nice: 0i32
+        cpu_time_secs: 252u64
+        starttime_ticks: 12345u64
+        is_kernel: false
+        tree_depth: 0u16
+        tree_last: false
+        has_children: true
+    });
+    procs.push(btop.model.ProcInfo {
+        pid: 1u32
+        ppid: 0u32
+        uid: 0u32
+        user: "root"
+        name: "systemd"
+        cmdline: "/sbin/init --system"
+        state: .Sleeping
+        cpu_permille: 2u32
+        rss_kib: 16_384u64
+        vsize_kib: 131_072u64
+        threads: 1u32
+        nice: 0i32
+        cpu_time_secs: 31u64
+        starttime_ticks: 1u64
+        is_kernel: true
+        tree_depth: 0u16
+        tree_last: true
+        has_children: true
+    });
+    for i in 0..50u64 {
+        let state: btop.model.ProcState = match i % 5u64 {
+            0u64 => .Running
+            1u64 => .Sleeping
+            2u64 => .DiskSleep
+            3u64 => .Stopped
+            _ => .Idle
+        };
+        let name = "worker-${i}";
+        let cmdline = "worker-${i} --job ${i}";
+        let tree_depth: u16 = if i % 4u64 == 0u64 { 0u16 } else { 1u16 };
+        procs.push(btop.model.ProcInfo {
+            pid: (3000u64 + i).to_u32()
+            ppid: 1u32
+            uid: 1000u32
+            user: "bob"
+            name
+            cmdline
+            state
+            cpu_permille: ((i % 10u64) * 10u64).to_u32()
+            rss_kib: (16u64 + i) * 1024u64
+            vsize_kib: (64u64 + i) * 1024u64
+            threads: 1u32 + (i % 4u64).to_u32()
+            nice: 0i32
+            cpu_time_secs: i * 3u64
+            starttime_ticks: i + 100u64
+            is_kernel: false
+            tree_depth
+            tree_last: i % 2u64 == 0u64
+            has_children: false
+        });
+    }
+    let total_procs = procs.len().to_u32();
+
+    let cores: Vec<btop.model.CpuCoreSample> = Vec.with_capacity<btop.model.CpuCoreSample>(8u64);
+    for i in 0..8u64 {
+        let busy = (i * 125u64).to_u16();
+        cores.push(btop.model.CpuCoreSample {
+            id: i.to_u32()
+            busy_permille: busy
+            user_permille: busy
+            sys_permille: 0u16
+            iowait_permille: 0u16
+        });
+    }
+
+    let devices: Vec<btop.model.DiskDevSample> = Vec.with_capacity<btop.model.DiskDevSample>(3u64);
+    devices.push(btop.model.DiskDevSample {
+        name: "sda"
+        read_bps: 1_500_000u64
+        write_bps: 500_000u64
+        read_total_bytes: 10_737_418_240u64
+        write_total_bytes: 2_147_483_648u64
+        busy_permille: 320u16
+    });
+    devices.push(btop.model.DiskDevSample {
+        name: "nvme0n1"
+        read_bps: 2_097_152u64
+        write_bps: 1_048_576u64
+        read_total_bytes: 107_374_182_400u64
+        write_total_bytes: 21_474_836_480u64
+        busy_permille: 120u16
+    });
+
+    let interfaces: Vec<btop.model.NetIfSample> = Vec.with_capacity<btop.model.NetIfSample>(2u64);
+    interfaces.push(btop.model.NetIfSample {
+        name: "eth0"
+        rx_bps: 2_000_000u64
+        tx_bps: 400_000u64
+        rx_total_bytes: 107_374_182_400u64
+        tx_total_bytes: 10_737_418_240u64
+        is_up: true
+    });
+    interfaces.push(btop.model.NetIfSample {
+        name: "wlan0"
+        rx_bps: 0u64
+        tx_bps: 0u64
+        rx_total_bytes: 0u64
+        tx_total_bytes: 0u64
+        is_up: false
+    });
+
+    let sensors: Vec<btop.model.SensorSample> = Vec.with_capacity<btop.model.SensorSample>(3u64);
+    sensors.push(btop.model.SensorSample { label: "Package id 0", temp_mc: 54_000i32, crit_mc: 100_000i32 });
+    sensors.push(btop.model.SensorSample { label: "Core 0", temp_mc: 48_000i32, crit_mc: 100_000i32 });
+    sensors.push(btop.model.SensorSample { label: "NVMe", temp_mc: 62_000i32, crit_mc: 85_000i32 });
+
+    btop.model.SystemSnapshot {
+        timestamp_ns: 123_456_789u64
+        uptime_secs: 183_840u64
+        hostname: "test-host"
+        kernel_release: "6.8.0-test"
+        sample_us: 1200u64
+        cpu: btop.model.CpuSnapshot {
+            total_permille: 425u16
+            user_permille: 310u16
+            sys_permille: 90u16
+            iowait_permille: 25u16
+            cores
+            model_name: "Test CPU Model"
+            freq_mhz: 3600u32
+            load1_x100: 131u32
+            load5_x100: 95u32
+            load15_x100: 42u32
+            ctxt_per_sec: 12_000u64
+            intr_per_sec: 5_000u64
+        }
+        mem: btop.model.MemSnapshot {
+            total_kib: 16_777_216u64
+            used_kib: 6_291_456u64
+            available_kib: 8_388_608u64
+            free_kib: 4_194_304u64
+            cached_kib: 2_097_152u64
+            buffers_kib: 524_288u64
+            swap_total_kib: 2_097_152u64
+            swap_used_kib: 524_288u64
+            used_permille: 375u16
+            swap_permille: 250u16
+        }
+        disk: btop.model.DiskSnapshot {
+            devices
+            total_read_bps: 1_500_000u64
+            total_write_bps: 500_000u64
+        }
+        net: btop.model.NetSnapshot {
+            interfaces
+            total_rx_bps: 2_000_000u64
+            total_tx_bps: 400_000u64
+        }
+        gpu: btop.model.GpuSnapshot {
+            available: true
+            name: "Test GPU"
+            busy_permille: 275u16
+            vram_used_bytes: 2_147_483_648u64
+            vram_total_bytes: 8_589_934_592u64
+            temp_mc: 55_000i32
+        }
+        sensors
+        procs
+        total_procs
+        running_procs: 2u32
+        total_threads: 180u32
+    }
+}
+
+priv fn ui_test_state(tab: btop.model.Tab, cat: btop.model.PerfCategory) -> btop.model.AppState {
+    let snap = ui_test_snapshot();
+    let visible: Vec<u64> = Vec.with_capacity<u64>(snap.procs.len());
+    for i in 0..snap.procs.len() {
+        visible.push(i);
+    }
+    btop.model.AppState {
+        tab
+        perf_cat: cat
+        sort_col: .Cpu
+        sort_desc: true
+        theme_mode: .Dark
+        refresh_ms: 1000u64
+        search_input: tui.TextInputState.single_line()
+        table: tui.kit.TableState.new()
+        selected_pid: .Some(1234u32)
+        visible_indices: visible
+        snapshot: snap
+        history: ui_test_history()
+        current_uid: 1000u32
+        last_render_us: 450u64
+    }
+}
+
+priv fn ui_render_app(mut st: btop.model.AppState, cols: u16, rows: u16) -> tui.TestApp<btop.model.Msg> {
+    let app: tui.TestApp<btop.model.Msg> = tui.TestApp.new<btop.model.Msg>(cols, rows);
+    let n = app.draw() { v =>
+        let th = build_theme(st.theme_mode, v.color_depth());
+        draw_impl(mut st, mut v, move th)
+    };
+    assert n > 0u64;
+    app
+}
+
+priv fn assert_frame_clean(app: tui.TestApp<btop.model.Msg>) {
+    let lissues = tui.lint_layout(app.rt.view.decl, app.rt.laid);
+    assert lissues.len() == 0u64;
+    let aissues = tui.audit_frame(app.rt.view.decl, app.rt.laid, app.rt.grid);
+    assert aissues.len() == 0u64;
+    let fissues = tui.audit_focus(app.rt);
+    assert fissues.len() == 0u64;
+}
+
+priv fn ui_test_dims(i: u64) -> (u16, u16) {
+    match i {
+        0u64 => (80u16, 24u16)
+        1u64 => (120u16, 36u16)
+        _ => (180u16, 50u16)
+    }
+}
+
+priv fn ui_test_tab(i: u64) -> btop.model.Tab {
+    match i {
+        0u64 => .Processes
+        1u64 => .Performance
+        2u64 => .System
+        _ => .Help
+    }
+}
+
+priv fn ui_test_cat(i: u64) -> btop.model.PerfCategory {
+    match i {
+        0u64 => .Cpu
+        1u64 => .Memory
+        2u64 => .Disk
+        3u64 => .Network
+        _ => .Gpu
+    }
+}
+
+priv fn ui_test_count_braille_in(g: terminal.Grid, area: ui.tokens.Area) -> u64 {
+    let count = 0u64;
+    let rows = area.h.to_u64();
+    let cols = area.w.to_u64();
+    for ry in 0..rows {
+        let s = ""
+        for cx in 0..cols {
+            s.push(terminal.cell_text(g, area.x.to_u64() + cx, area.y.to_u64() + ry))
+        }
+        let bs: [u8] = s;
+        let i = 0u64;
+        let n = bs.len();
+        while i + 2u64 < n {
+            if bs[i] == 0xE2u8 && bs[i + 1u64] >= 0xA0u8 && bs[i + 1u64] <= 0xA3u8 && bs[i + 2u64] >= 0x80u8 && bs[i + 2u64] <= 0xBFu8 {
+                count += 1u64
+                i += 3u64
+            } else {
+                i += 1u64
+            }
+        }
+    }
+    count
+}
+
+priv fn ui_test_row_range(g: terminal.Grid, row: u64, x: u64, w: u64) -> str {
+    let out = ""
+    for i in 0..w {
+        out.push(terminal.cell_text(g, x + i, row))
+    }
+    out
+}
+
+test "ui_theme_accessibility_and_depth_fallbacks" {
+    assert theme_label(.Dark) == "Dark";
+    assert theme_label(.Light) == "Light";
+    assert theme_label(.HighContrast) == "HC";
+
+    let dark = build_theme(.Dark, terminal.ColorDepth.Truecolor);
+    let light = build_theme(.Light, terminal.ColorDepth.Truecolor);
+    let hc = build_theme(.HighContrast, terminal.ColorDepth.Truecolor);
+    assert dark.base != light.base;
+    assert hc.base == tui.Color.hex(0x000000u32);
+    assert hc.text.foreground == tui.Color.hex(0xffffffu32);
+    assert hc.quiet.attributes == 0u16 && hc.faint.attributes == 0u16;
+    assert hc.accent.foreground == tui.Color.hex(0xffff00u32);
+    assert hc.border == tui.Color.hex(0xffffffu32);
+    assert dark.selected != light.selected;
+
+    let pal_dark = palette_for(.Dark, terminal.ColorDepth.Truecolor);
+    assert usage_color(100u16, pal_dark) == pal_dark.ok;
+    assert usage_color(700u16, pal_dark) == pal_dark.warn;
+    assert usage_color(900u16, pal_dark) == pal_dark.danger;
+
+    let pal_c256 = palette_for(.Dark, terminal.ColorDepth.C256);
+    assert pal_c256.accent == tui.Color.palette(81u8);
+    assert pal_c256.base == tui.Color.palette(235u8);
+
+    let pal_c16 = palette_for(.Dark, terminal.ColorDepth.C16);
+    assert pal_c16.accent == tui.Color.ansi(6u8);
+    assert pal_c16.selected.is_default();
+    let pal_c16_hc = palette_for(.HighContrast, terminal.ColorDepth.C16);
+    assert pal_c16_hc.base == tui.Color.ansi(0u8);
+    assert pal_c16_hc.text == tui.Color.ansi(15u8);
+
+    let pal_mono = palette_for(.Dark, terminal.ColorDepth.Mono);
+    assert pal_mono.base.is_default() && pal_mono.accent.is_default();
+    let mono_theme = build_theme(.Dark, terminal.ColorDepth.Mono);
+    assert mono_theme.base.is_default();
+    assert mono_theme.quiet.attributes != 0u16;
+    let hc_mono = build_theme(.HighContrast, terminal.ColorDepth.Mono);
+    assert hc_mono.quiet.attributes == 0u16 && hc_mono.faint.attributes == 0u16;
+}
+
+test "ui_frame_layout_and_audit_all_tabs_resolutions" {
+    for si in 0..3u64 {
+        let (cols, rows) = ui_test_dims(si);
+        for ti in 0..4u64 {
+            let tab = ui_test_tab(ti);
+            let st = ui_test_state(tab, .Cpu);
+            let app = ui_render_app(mut st, cols, rows);
+            assert_frame_clean(app);
+            assert app.contains("blood-top");
+            match tab {
+                .Processes => {
+                    assert app.contains("Showing 52 / 52");
+                    assert app.contains("firefox");
+                },
+                .Performance => {
+                    assert app.contains("CPU");
+                    assert app.contains("Per-Core Utilization");
+                },
+                .System => {
+                    assert app.contains("Hardware & OS");
+                    assert app.contains("CPU Cores");
+                    assert app.contains("Memory & Swap");
+                    assert app.contains("Thermal Sensors");
+                    assert app.contains("Disk Devices");
+                    assert app.contains("Network");
+                    assert app.contains("blood-top self-performance");
+                },
+                .Help => {
+                    assert app.contains("Help & Key Reference");
+                    assert app.contains("Navigation");
+                    assert app.contains("Processes");
+                    assert app.contains("Performance");
+                    assert app.contains("Global & Accessibility");
+                    assert app.contains("Mouse Support");
+                },
+            }
+        }
+    }
+}
+
+test "ui_performance_categories_layout_audit_and_sections" {
+    for si in 0..3u64 {
+        let (cols, rows) = ui_test_dims(si);
+        for ci in 0..5u64 {
+            let cat = ui_test_cat(ci);
+            let st = ui_test_state(.Performance, cat);
+            let app = ui_render_app(mut st, cols, rows);
+            assert_frame_clean(app);
+            match cat {
+                .Cpu => {
+                    assert app.contains("Per-Core Utilization");
+                    assert app.contains("Load avg");
+                    assert app.contains("42.5%");
+                },
+                .Memory => {
+                    assert app.contains("Memory Breakdown");
+                    assert app.contains("37.5%");
+                },
+                .Disk => {
+                    assert app.contains("Block Devices");
+                    assert app.contains("Read rate");
+                    assert app.contains("nvme0n1");
+                },
+                .Network => {
+                    assert app.contains("Interfaces");
+                    assert app.contains("RX rate");
+                    assert app.contains("eth0");
+                },
+                .Gpu => {
+                    assert app.contains("VRAM Usage");
+                    assert app.contains("Test GPU");
+                    assert app.contains("27.5%");
+                },
+            }
+        }
+    }
+}
+
+test "ui_process_table_virtualization_responsive_tree_and_clicks" {
+    // 80x24 hides User and Threads; 120x36 shows them.
+    let st80 = ui_test_state(.Processes, .Cpu);
+    let app80 = ui_render_app(mut st80, 80u16, 24u16);
+    assert_frame_clean(app80);
+    assert app80.contains("Showing 52 / 52");
+    assert app80.contains("▼");
+    assert app80.contains("firefox");
+    assert !app80.contains("User");
+    assert !app80.contains("Threads");
+
+    let st120 = ui_test_state(.Processes, .Cpu);
+    st120.sort_col = .Memory;
+    st120.sort_desc = false;
+    let app120 = ui_render_app(mut st120, 120u16, 36u16);
+    assert_frame_clean(app120);
+    assert app120.contains("User");
+    assert app120.contains("Threads");
+    assert app120.contains("▲");
+
+    // Virtualization only emits the visible slice.
+    let st_scrolled = ui_test_state(.Processes, .Cpu);
+    st_scrolled.table.select(40u64, 52u64, 13u64);
+    let app_scrolled = ui_render_app(mut st_scrolled, 80u16, 24u16);
+    assert_frame_clean(app_scrolled);
+    assert app_scrolled.contains("worker-26");
+    assert app_scrolled.contains("worker-38");
+    assert !app_scrolled.contains("worker-39");
+    assert !app_scrolled.contains("firefox");
+
+    // Tree prefixes appear when tree mode is enabled.
+    let st_tree = ui_test_state(.Processes, .Cpu);
+    st_tree.tree_mode = true;
+    let app_tree = ui_render_app(mut st_tree, 120u16, 36u16);
+    assert_frame_clean(app_tree);
+    assert app_tree.contains("├─");
+    assert app_tree.contains("└─");
+
+    // Interaction: tab click, summary card click, header sort click, and row click.
+    let st_click = ui_test_state(.Processes, .Cpu);
+    let app_click = ui_render_app(mut st_click, 80u16, 24u16);
+    let tab_id = tui.Id.root().child("app_root").child("topbar").child("topbar_tabs").child("tab_perf");
+    match app_click.rt.node_rect(tab_id) {
+        .Some(r) => {
+            match app_click.click(r.x, r.y) {
+                .Some(ix) => match app_click.rt.msg_at(ix) {
+                    .Some(m) => assert m == btop.model.Msg.SelectTab(btop.model.Tab.Performance),
+                    .None => assert false,
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let card_id = tui.Id.root().child("app_root").child("summary_strip").child("sum_mem");
+    match app_click.rt.node_rect(card_id) {
+        .Some(r) => {
+            match app_click.click(r.x + 1u16, r.y + 1u16) {
+                .Some(ix) => match app_click.rt.msg_at(ix) {
+                    .Some(m) => assert m == btop.model.Msg.SelectPerf(btop.model.PerfCategory.Memory),
+                    .None => assert false,
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let hdr_id = tui.Id.root().child("app_root").child("content").child("proc_root").child("proc_header").child("hdr_cpu");
+    match app_click.rt.node_rect(hdr_id) {
+        .Some(r) => {
+            match app_click.click(r.x, r.y) {
+                .Some(ix) => match app_click.rt.msg_at(ix) {
+                    .Some(m) => assert m == btop.model.Msg.ClickSort(btop.model.SortCol.Cpu),
+                    .None => assert false,
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let chip_id = tui.Id.root().child("app_root").child("content").child("proc_root").child("filter_bar").child("chip_tree");
+    match app_click.rt.node_rect(chip_id) {
+        .Some(r) => {
+            match app_click.click(r.x, r.y) {
+                .Some(ix) => match app_click.rt.msg_at(ix) {
+                    .Some(m) => assert m == btop.model.Msg.ToggleTree,
+                    .None => assert false,
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let theme_id = tui.Id.root().child("app_root").child("topbar").child("topbar_pills").child("theme_pill");
+    match app_click.rt.node_rect(theme_id) {
+        .Some(r) => {
+            match app_click.click(r.x, r.y) {
+                .Some(ix) => match app_click.rt.msg_at(ix) {
+                    .Some(m) => assert m == btop.model.Msg.CycleTheme,
+                    .None => assert false,
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let body_id = tui.Id.root().child("app_root").child("content").child("proc_root").child("proc_body");
+    let row_id = tui.Id.index(body_id, 0u64).child("tr");
+    match app_click.rt.node_rect(row_id) {
+        .Some(r) => {
+            match app_click.click(r.x, r.y) {
+                .Some(ix) => match app_click.rt.msg_at(ix) {
+                    .Some(m) => assert m == btop.model.Msg.SelectProcPid(1234u32),
+                    .None => assert false,
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+
+    // Search focused shows typed filter text and narrows the result count.
+    let st_search = ui_test_state(.Processes, .Cpu);
+    st_search.search_focused = true;
+    st_search.search_input.set_text("fire");
+    st_search.visible_indices.clear();
+    st_search.visible_indices.push(0u64);
+    let app_search = ui_render_app(mut st_search, 80u16, 24u16);
+    assert_frame_clean(app_search);
+    assert app_search.contains("fire");
+    assert app_search.contains("Showing 1 / 52");
+    assert app_search.contains("Clear");
+}
+
+test "ui_summary_strip_hides_on_short_viewports" {
+    let st_tall = ui_test_state(.Processes, .Cpu);
+    let app_tall = ui_render_app(mut st_tall, 80u16, 24u16);
+    assert app_tall.contains("8 cores");
+
+    let st_short = ui_test_state(.Processes, .Cpu);
+    let app_short = ui_render_app(mut st_short, 80u16, 19u16);
+    assert_frame_clean(app_short);
+    assert !app_short.contains("8 cores");
+    assert app_short.contains("Showing 52 / 52");
+}
+
+test "ui_modals_inspect_confirm_and_exited" {
+    let st_inspect = ui_test_state(.Processes, .Cpu);
+    st_inspect.modal = .Inspect { pid: 1234u32 };
+    let app_inspect = ui_render_app(mut st_inspect, 80u16, 24u16);
+    assert_frame_clean(app_inspect);
+    assert app_inspect.contains("Process Inspector");
+    assert app_inspect.contains("firefox");
+    assert app_inspect.contains("firefox --profile /tmp/profile");
+    assert app_inspect.contains("alice");
+    assert app_inspect.contains("Running");
+    assert app_inspect.contains("512 MB");
+    assert app_inspect.contains("2.0 GB");
+    assert app_inspect.contains("04:12");
+    assert app_inspect.contains("End Task");
+    assert app_inspect.contains("Force Kill");
+    assert app_inspect.contains("Pause/Resume");
+    assert app_inspect.contains("Close");
+
+    let st_missing = ui_test_state(.Processes, .Cpu);
+    st_missing.modal = .Inspect { pid: 999_999u32 };
+    let app_missing = ui_render_app(mut st_missing, 80u16, 24u16);
+    assert_frame_clean(app_missing);
+    assert app_missing.contains("no longer running");
+
+    let st_graceful = ui_test_state(.Processes, .Cpu);
+    st_graceful.modal = .ConfirmSignal { pid: 1234u32, sig: 15i32, force: false };
+    let app_graceful = ui_render_app(mut st_graceful, 80u16, 24u16);
+    assert_frame_clean(app_graceful);
+    assert app_graceful.contains("End Task");
+    assert app_graceful.contains("SIGTERM");
+    assert app_graceful.contains("firefox");
+    assert app_graceful.contains("1234");
+
+    let st_force = ui_test_state(.Processes, .Cpu);
+    st_force.modal = .ConfirmSignal { pid: 1234u32, sig: 9i32, force: true };
+    let app_force = ui_render_app(mut st_force, 80u16, 24u16);
+    assert_frame_clean(app_force);
+    assert app_force.contains("Force Kill");
+    assert app_force.contains("SIGKILL");
+    assert app_force.contains("firefox");
+    assert app_force.contains("1234");
+
+    let st_gone = ui_test_state(.Processes, .Cpu);
+    st_gone.modal = .ConfirmSignal { pid: 999_999u32, sig: 15i32, force: false };
+    let app_gone = ui_render_app(mut st_gone, 80u16, 24u16);
+    assert_frame_clean(app_gone);
+    assert app_gone.contains("no longer running");
+}
+
+test "ui_theme_modes_draw_cleanly_and_mono_fallback" {
+    for mode_i in 0..3u64 {
+        let mode: btop.model.ThemeMode = match mode_i {
+            0u64 => .Dark
+            1u64 => .Light
+            _ => .HighContrast
+        };
+        let st = ui_test_state(.Processes, .Cpu);
+        st.theme_mode = mode;
+        let app = ui_render_app(mut st, 80u16, 24u16);
+        assert_frame_clean(app);
+        assert app.contains(theme_label(mode));
+        assert app.contains("Showing 52 / 52");
+    }
+
+    for mode_i in 0..3u64 {
+        let mode: btop.model.ThemeMode = match mode_i {
+            0u64 => .Dark
+            1u64 => .Light
+            _ => .HighContrast
+        };
+        let st = ui_test_state(.Processes, .Cpu);
+        st.theme_mode = mode;
+        let app: tui.TestApp<btop.model.Msg> = tui.TestApp.new_mono<btop.model.Msg>(80u16, 24u16);
+        let n = app.draw() { v =>
+            let th = build_theme(st.theme_mode, v.color_depth());
+            draw_impl(mut st, mut v, move th)
+        };
+        assert n > 0u64;
+        assert_frame_clean(app);
+        let ansi = app.ansi_str();
+        assert !ansi.contains("38;");
+        assert !ansi.contains("48;");
+    }
+}
+
+test "ui_ansi_sanitization_all_untrusted_paths" {
+    let st = ui_test_state(.Processes, .Cpu);
+    st.snapshot.hostname = "Evil\u{1b}[31mHost";
+    st.snapshot.kernel_release = "Kern\u{1b}[31mel";
+    st.snapshot.cpu.model_name = "Mod\u{1b}[31mel";
+    st.snapshot.procs[0].name = "Bad\u{1b}[31mProc";
+    st.snapshot.procs[0].user = "us\u{1b}[31mer";
+    st.snapshot.procs[0].cmdline = "cmd\u{1b}[31mline --arg";
+    st.snapshot.sensors[0].label = "Sen\u{1b}[32msor";
+    st.snapshot.disk.devices[0].name = "s\u{1b}[33mda";
+    st.snapshot.net.interfaces[0].name = "e\u{1b}[34mth0";
+    st.snapshot.gpu.name = "G\u{1b}[35mPU";
+
+    let app_proc = ui_render_app(mut st, 160u16, 40u16);
+    assert_frame_clean(app_proc);
+    assert app_proc.contains("EvilHost");
+    assert app_proc.contains("BadProc");
+    assert app_proc.contains("user");
+    assert !app_proc.contains("\u{1b}");
+    assert !app_proc.contains("[31m");
+
+    let st_sys = ui_test_state(.System, .Cpu);
+    st_sys.snapshot.hostname = "Evil\u{1b}[31mHost";
+    st_sys.snapshot.kernel_release = "Kern\u{1b}[31mel";
+    st_sys.snapshot.cpu.model_name = "Mod\u{1b}[31mel";
+    st_sys.snapshot.sensors[0].label = "Sen\u{1b}[32msor";
+    st_sys.snapshot.disk.devices[0].name = "s\u{1b}[33mda";
+    st_sys.snapshot.net.interfaces[0].name = "e\u{1b}[34mth0";
+    let app_sys = ui_render_app(mut st_sys, 120u16, 36u16);
+    assert_frame_clean(app_sys);
+    assert app_sys.contains("EvilHost");
+    assert app_sys.contains("Model");
+    assert app_sys.contains("Sensor");
+    assert app_sys.contains("sda");
+    assert app_sys.contains("eth0");
+    assert !app_sys.contains("\u{1b}");
+    assert !app_sys.contains("[31m");
+
+    let st_inspect = ui_test_state(.Processes, .Cpu);
+    st_inspect.snapshot.procs[0].name = "Bad\u{1b}[31mProc";
+    st_inspect.snapshot.procs[0].user = "us\u{1b}[31mer";
+    st_inspect.snapshot.procs[0].cmdline = "cmd\u{1b}[31mline --arg";
+    st_inspect.modal = .Inspect { pid: 1234u32 };
+    let app_inspect = ui_render_app(mut st_inspect, 80u16, 24u16);
+    assert_frame_clean(app_inspect);
+    assert app_inspect.contains("BadProc");
+    assert app_inspect.contains("user");
+    assert app_inspect.contains("cmdline --arg");
+    assert !app_inspect.contains("\u{1b}");
+    assert !app_inspect.contains("[31m");
+
+    let st_confirm = ui_test_state(.Processes, .Cpu);
+    st_confirm.snapshot.procs[0].name = "Bad\u{1b}[31mProc";
+    st_confirm.modal = .ConfirmSignal { pid: 1234u32, sig: 15i32, force: false };
+    let app_confirm = ui_render_app(mut st_confirm, 80u16, 24u16);
+    assert_frame_clean(app_confirm);
+    assert app_confirm.contains("BadProc");
+    assert !app_confirm.contains("\u{1b}");
+    assert !app_confirm.contains("[31m");
+}
+
+test "ui_braille_canvas_painting_bounds_and_peak_labels" {
+    let depth = terminal.ColorDepth.Truecolor;
+    let mode = btop.model.ThemeMode.Dark;
+
+    // Summary sparklines paint Braille inside each card canvas.
+    let st_proc = ui_test_state(.Processes, .Cpu);
+    let th_proc = build_theme(mode, depth);
+    let v_proc = tui.View.new<btop.model.Msg>(256u64, 80u16, 24u16, th_proc);
+    draw_impl(mut st_proc, mut v_proc, build_theme(mode, depth));
+    v_proc.finish_build();
+    let l_proc = tui.engine.Laid.new(256u64);
+    tui.engine.layout(v_proc.decl, 80u16, 24u16, mut l_proc);
+    let g_proc = terminal.new_grid(80u64, 24u64);
+    tui.engine.paint_base(v_proc.decl, l_proc, th_proc, mut g_proc);
+    paint_chart_canvases(v_proc.decl, l_proc, st_proc, mode, depth, mut g_proc);
+    assert tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_CPU_SPARK) is .Some(_);
+    match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_CPU_SPARK) {
+        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .None => assert false,
+    }
+    match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_MEM_SPARK) {
+        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .None => assert false,
+    }
+    match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_DISK_SPARK) {
+        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .None => assert false,
+    }
+    match tui.canvas_area_by_tag(v_proc.decl, l_proc, btop.model.CANVAS_NET_SPARK) {
+        .Some(a) => assert ui_test_count_braille_in(g_proc, a) > 0u64,
+        .None => assert false,
+    }
+
+    // Performance main chart paints Braille and peak labels for every category.
+    for ci in 0..5u64 {
+        let cat = ui_test_cat(ci);
+        let st = ui_test_state(.Performance, cat);
+        let th = build_theme(mode, depth);
+        let v = tui.View.new<btop.model.Msg>(512u64, 120u16, 36u16, th);
+        draw_impl(mut st, mut v, build_theme(mode, depth));
+        v.finish_build();
+        let l = tui.engine.Laid.new(512u64);
+        tui.engine.layout(v.decl, 120u16, 36u16, mut l);
+        let g = terminal.new_grid(120u64, 36u64);
+        tui.engine.paint_base(v.decl, l, th, mut g);
+        paint_chart_canvases(v.decl, l, st, mode, depth, mut g);
+        match tui.canvas_area_by_tag(v.decl, l, btop.model.CANVAS_PERF_MAIN) {
+            .Some(a) => {
+                assert ui_test_count_braille_in(g, a) > 0u64;
+                let top = ui_test_row_range(g, a.y.to_u64(), a.x.to_u64(), a.w.to_u64());
+                match cat {
+                    .Cpu | .Memory | .Gpu => assert top.contains("100%"),
+                    .Disk | .Network => assert top.contains("KB/s") || top.contains("MB/s") || top.contains("B/s"),
+                }
+                let mid = ui_test_row_range(g, a.y.to_u64() + a.h.to_u64() / 2u64, a.x.to_u64(), a.w.to_u64());
+                match cat {
+                    .Cpu | .Memory | .Gpu => assert mid.contains("50%"),
+                    .Disk | .Network => assert mid.contains("/s"),
+                }
+            },
+            .None => assert false,
+        }
+    }
+
+    // Idle dual-series charts use the 1 KiB/s floor and still draw a flat baseline.
+    let st_idle = ui_test_state(.Performance, .Disk);
+    st_idle.history = btop.model.HistoryState.new(32u64);
+    st_idle.history.disk_read.len = 32u64;
+    st_idle.history.disk_write.len = 32u64;
+    let th_idle = build_theme(mode, depth);
+    let v_idle = tui.View.new<btop.model.Msg>(256u64, 120u16, 36u16, th_idle);
+    draw_impl(mut st_idle, mut v_idle, build_theme(mode, depth));
+    v_idle.finish_build();
+    let l_idle = tui.engine.Laid.new(256u64);
+    tui.engine.layout(v_idle.decl, 120u16, 36u16, mut l_idle);
+    let g_idle = terminal.new_grid(120u64, 36u64);
+    tui.engine.paint_base(v_idle.decl, l_idle, th_idle, mut g_idle);
+    paint_chart_canvases(v_idle.decl, l_idle, st_idle, mode, depth, mut g_idle);
+    match tui.canvas_area_by_tag(v_idle.decl, l_idle, btop.model.CANVAS_PERF_MAIN) {
+        .Some(a) => {
+            assert ui_test_count_braille_in(g_idle, a) > 0u64;
+            let top = ui_test_row_range(g_idle, a.y.to_u64(), a.x.to_u64(), a.w.to_u64());
+            assert top.contains("1.0 KB/s");
+        },
+        .None => assert false,
+    }
+
+    // Tiny 1x1 canvas is skipped safely and contributes no Braille.
+    let st_tiny = ui_test_state(.Performance, .Cpu);
+    let th_tiny = build_theme(mode, depth);
+    let v_tiny = tui.View.new<btop.model.Msg>(64u64, 10u16, 4u16, th_tiny);
+    v_tiny.col_keyed("root", width: .Fill, height: .Fill) { v =>
+        v.canvas("tiny", width: .fixed(1), height: .fixed(1), tag: btop.model.CANVAS_CPU_SPARK)
+    }
+    v_tiny.finish_build();
+    let l_tiny = tui.engine.Laid.new(64u64);
+    tui.engine.layout(v_tiny.decl, 10u16, 4u16, mut l_tiny);
+    let g_tiny = terminal.new_grid(10u64, 4u64);
+    tui.engine.paint_base(v_tiny.decl, l_tiny, th_tiny, mut g_tiny);
+    paint_chart_canvases(v_tiny.decl, l_tiny, st_tiny, mode, depth, mut g_tiny);
+    match tui.canvas_area_by_tag(v_tiny.decl, l_tiny, btop.model.CANVAS_CPU_SPARK) {
+        .Some(a) => assert ui_test_count_braille_in(g_tiny, a) == 0u64,
+        .None => (),
+    }
+}
+
+
+test "ui_toast_banner_paused_topbar_and_sanitization" {
+    for i in 0..2u64 {
+        let cols: u16 = if i == 0u64 { 80u16 } else { 120u16 };
+        let st = ui_test_state(.Processes, .Cpu);
+        st.paused = true;
+        st.toast = .Some(btop.model.Toast {
+            level: .Warn
+            message: "Sample \u{1b}[31mdelayed"
+            expires_ns: 5_000_000_000u64
+        });
+        let app = ui_render_app(mut st, cols, 24u16);
+        assert_frame_clean(app);
+        assert app.contains("PAUSED");
+        assert app.contains("Sample delayed");
+        assert !app.contains("\u{1b}");
+        assert !app.contains("[31m");
+    }
+}
