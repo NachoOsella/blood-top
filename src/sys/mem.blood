@@ -1,0 +1,70 @@
+namespace btop.sys
+
+/// Parses `/proc/meminfo` bytes into a KiB memory snapshot.
+pub fn parse_meminfo(buf: [u8]) -> btop.model.MemSnapshot {
+    let out = btop.model.MemSnapshot {}
+    let have_available: bool = false
+    let swap_free_kib: u64 = 0
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if line_end > pos {
+            let colon = std.bytes.find_byte(buf, pos, line_end, ':')
+            if colon < line_end {
+                let (s, e) = next_token_in(buf, colon + 1, line_end)
+                if s < e {
+                    if parse_u64_range(buf, s, e) is .Some(v) {
+                        if eq_at(buf, pos, colon, "MemTotal") {
+                            out.total_kib = v
+                        } else if eq_at(buf, pos, colon, "MemFree") {
+                            out.free_kib = v
+                        } else if eq_at(buf, pos, colon, "MemAvailable") {
+                            out.available_kib = v
+                            have_available = true
+                        } else if eq_at(buf, pos, colon, "Buffers") {
+                            out.buffers_kib = v
+                        } else if eq_at(buf, pos, colon, "Cached") {
+                            out.cached_kib = v
+                        } else if eq_at(buf, pos, colon, "SwapTotal") {
+                            out.swap_total_kib = v
+                        } else if eq_at(buf, pos, colon, "SwapFree") {
+                            swap_free_kib = v
+                        }
+                    }
+                }
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    if !have_available {
+        out.available_kib = out
+            .free_kib
+            .saturating_add(out.buffers_kib)
+            .saturating_add(out.cached_kib)
+    }
+    if out.available_kib > out.total_kib {
+        out.available_kib = out.total_kib
+    }
+    out.used_kib = out.total_kib.saturating_sub(out.available_kib)
+    out.swap_used_kib = out.swap_total_kib.saturating_sub(swap_free_kib)
+    if out.swap_used_kib > out.swap_total_kib {
+        out.swap_used_kib = out.swap_total_kib
+    }
+    if out.total_kib > 0 {
+        out.used_permille = clamp_permille(out.used_kib.saturating_mul(1000) / out.total_kib)
+    } else {
+        out.used_permille = 0
+    }
+    if out.swap_total_kib > 0 {
+        out.swap_permille = clamp_permille(out.swap_used_kib.saturating_mul(1000) / out.swap_total_kib)
+    } else {
+        out.swap_permille = 0
+    }
+    out
+}

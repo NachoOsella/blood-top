@@ -1,0 +1,316 @@
+namespace btop.sys
+
+@derive(Copy)
+pub struct CpuTicks {
+    pub user: u64 = 0
+    pub nice: u64 = 0
+    pub system: u64 = 0
+    pub idle: u64 = 0
+    pub iowait: u64 = 0
+    pub irq: u64 = 0
+    pub softirq: u64 = 0
+    pub steal: u64 = 0
+}
+
+pub fn CpuTicks.total(t: CpuTicks) -> u64 {
+    t.user
+        .saturating_add(t.nice)
+        .saturating_add(t.system)
+        .saturating_add(t.idle)
+        .saturating_add(t.iowait)
+        .saturating_add(t.irq)
+        .saturating_add(t.softirq)
+        .saturating_add(t.steal)
+}
+
+pub struct CpuState {
+    pub prev_total: CpuTicks
+    pub has_total: bool
+    pub prev_cores: Map<u32, CpuTicks>
+    pub seen_cores: Vec<u32>
+    pub prev_ctxt: u64
+    pub has_ctxt: bool
+    pub prev_intr: u64
+    pub has_intr: bool
+    pub last_total_delta: u64
+}
+
+pub fn CpuState.new() -> CpuState {
+    CpuState {
+        prev_total: CpuTicks {}
+        has_total: false
+        prev_cores: Map.new()
+        seen_cores: Vec.with_capacity(64)
+        prev_ctxt: 0
+        has_ctxt: false
+        prev_intr: 0
+        has_intr: false
+        last_total_delta: 0
+    }
+}
+
+priv fn permille_of(delta: u64, total: u64) -> u16 {
+    if total == 0 || delta == 0 {
+        0
+    } else {
+        clamp_permille(delta.saturating_mul(1000) / total)
+    }
+}
+
+priv fn compute_cpu_permille(cur: CpuTicks, prev: CpuTicks) -> (u16, u16, u16, u16) {
+    let d_user = cur.user.saturating_sub(prev.user)
+    let d_nice = cur.nice.saturating_sub(prev.nice)
+    let d_system = cur.system.saturating_sub(prev.system)
+    let d_iowait = cur.iowait.saturating_sub(prev.iowait)
+    let d_irq = cur.irq.saturating_sub(prev.irq)
+    let d_softirq = cur.softirq.saturating_sub(prev.softirq)
+    let d_steal = cur.steal.saturating_sub(prev.steal)
+    let total = cur.total().saturating_sub(prev.total())
+    let user_t = d_user.saturating_add(d_nice)
+    let sys_t = d_system.saturating_add(d_irq).saturating_add(d_softirq)
+    let busy_t = user_t.saturating_add(sys_t).saturating_add(d_steal)
+    (
+        permille_of(busy_t, total),
+        permille_of(user_t, total),
+        permille_of(sys_t, total),
+        permille_of(d_iowait, total),
+    )
+}
+
+priv fn parse_cpu_ticks(buf: [u8], start: u64, limit: u64) -> Option<CpuTicks> {
+    let vals: [u64; 8] = [0; 8]
+    let at: u64 = start
+    for i in 0..8 {
+        let (s, e) = next_token_in(buf, at, limit)
+        if s >= e {
+            if i < 4 {
+                return Option<CpuTicks>.None
+            }
+            break
+        }
+        if parse_u64_range(buf, s, e) is .Some(v) {
+            vals[i] = v
+        } else {
+            return Option<CpuTicks>.None
+        }
+        at = e
+    }
+    Option<CpuTicks>.Some(CpuTicks {
+        user: vals[0]
+        nice: vals[1]
+        system: vals[2]
+        idle: vals[3]
+        iowait: vals[4]
+        irq: vals[5]
+        softirq: vals[6]
+        steal: vals[7]
+    })
+}
+
+/// Updates CPU delta state from `/proc/stat` bytes and returns the current snapshot.
+pub fn CpuState.update(mut st: CpuState, buf: [u8], dt_ns: u64) -> btop.model.CpuSnapshot {
+    let out = btop.model.CpuSnapshot {}
+    st.seen_cores.clear()
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if line_end > pos {
+            let (tok_s, tok_e) = next_token_in(buf, pos, line_end)
+            if tok_s < tok_e {
+                if starts_with_at(buf, tok_s, tok_e, "cpu") {
+                    let is_total = tok_e == tok_s + 3
+                    if is_total {
+                        if parse_cpu_ticks(buf, tok_e, line_end) is .Some(ticks) {
+                            if st.has_total {
+                                let (busy, user, sys, iowait) = compute_cpu_permille(ticks, st.prev_total)
+                                out.total_permille = busy
+                                out.user_permille = user
+                                out.sys_permille = sys
+                                out.iowait_permille = iowait
+                                st.last_total_delta = ticks.total().saturating_sub(st.prev_total.total())
+                            } else {
+                                st.last_total_delta = 0
+                            }
+                            st.prev_total = ticks
+                            st.has_total = true
+                        }
+                    } else if tok_e > tok_s + 3 {
+                        if parse_pid_bytes(buf, tok_s + 3, tok_e) is .Some(id) {
+                            if parse_cpu_ticks(buf, tok_e, line_end) is .Some(ticks) {
+                                let has_prev = st.prev_cores.contains(id)
+                                let prev_ticks = st.prev_cores.get_cloned(id) ?? CpuTicks {}
+                                let res: (u16, u16, u16, u16) = if has_prev {
+                                    compute_cpu_permille(ticks, prev_ticks)
+                                } else {
+                                    (0, 0, 0, 0)
+                                }
+                                out.cores.push(btop.model.CpuCoreSample {
+                                    id
+                                    busy_permille: res.0
+                                    user_permille: res.1
+                                    sys_permille: res.2
+                                    iowait_permille: res.3
+                                })
+                                st.prev_cores.insert(id, ticks)
+                                st.seen_cores.push(id)
+                            }
+                        }
+                    }
+                } else if eq_at(buf, tok_s, tok_e, "ctxt") {
+                    let (s, e) = next_token_in(buf, tok_e, line_end)
+                    if s < e {
+                        if parse_u64_range(buf, s, e) is .Some(v) {
+                            if st.has_ctxt && dt_ns > 0 {
+                                out.ctxt_per_sec = rate_per_sec(v.saturating_sub(st.prev_ctxt), dt_ns)
+                            }
+                            st.prev_ctxt = v
+                            st.has_ctxt = true
+                        }
+                    }
+                } else if eq_at(buf, tok_s, tok_e, "intr") {
+                    let (s, e) = next_token_in(buf, tok_e, line_end)
+                    if s < e {
+                        if parse_u64_range(buf, s, e) is .Some(v) {
+                            if st.has_intr && dt_ns > 0 {
+                                out.intr_per_sec = rate_per_sec(v.saturating_sub(st.prev_intr), dt_ns)
+                            }
+                            st.prev_intr = v
+                            st.has_intr = true
+                        }
+                    }
+                }
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    if st.seen_cores.len() > 0 {
+        let dead: Vec<u32> = []
+        for k in st.prev_cores.keys_view() {
+            if !st.seen_cores.contains(k) {
+                dead.push(k)
+            }
+        }
+        for i in 0..dead.len() {
+            let _ = st.prev_cores.remove(dead[i])
+        }
+    }
+    out
+}
+
+priv fn decimal_x100(buf: [u8], start: u64, end: u64) -> u32 {
+    let at: u64 = start
+    let whole: u64 = 0
+    while at < end && buf[at] >= '0' && buf[at] <= '9' {
+        whole = whole.saturating_mul(10).saturating_add((buf[at] - '0').to_u64())
+        at += 1
+    }
+    let frac: u64 = 0
+    if at < end && buf[at] == '.' {
+        at += 1
+        if at < end && buf[at] >= '0' && buf[at] <= '9' {
+            frac += (buf[at] - '0').to_u64() * 10
+            at += 1
+        }
+        if at < end && buf[at] >= '0' && buf[at] <= '9' {
+            frac += (buf[at] - '0').to_u64()
+        }
+    }
+    clamp_u32(whole.saturating_mul(100).saturating_add(frac))
+}
+
+/// Parses `/proc/loadavg` into 1m, 5m, and 15m load averages multiplied by 100.
+pub fn parse_loadavg(buf: [u8]) -> (u32, u32, u32) {
+    let (s1, e1) = next_token(buf, 0)
+    let (s2, e2) = next_token(buf, e1)
+    let (s3, e3) = next_token(buf, e2)
+    let l1 = if s1 < e1 { decimal_x100(buf, s1, e1) } else { 0 }
+    let l5 = if s2 < e2 { decimal_x100(buf, s2, e2) } else { 0 }
+    let l15 = if s3 < e3 { decimal_x100(buf, s3, e3) } else { 0 }
+    (l1, l5, l15)
+}
+
+/// Parses `/proc/uptime` into whole seconds.
+pub fn parse_uptime_secs(buf: [u8]) -> u64 {
+    let (s, e) = next_token(buf, 0)
+    if s >= e {
+        return 0
+    }
+    let acc: u64 = 0
+    let at: u64 = s
+    while at < e && buf[at] >= '0' && buf[at] <= '9' {
+        acc = acc.saturating_mul(10).saturating_add((buf[at] - '0').to_u64())
+        at += 1
+    }
+    acc
+}
+
+priv fn value_range_after_colon(buf: [u8], line_start: u64, line_end: u64) -> Option<(u64, u64)> {
+    if line_start >= line_end {
+        return Option<(u64, u64)>.None
+    }
+    let colon = std.bytes.find_byte(buf, line_start, line_end, ':')
+    if colon >= line_end {
+        return Option<(u64, u64)>.None
+    }
+    let (s, e) = next_token_in(buf, colon + 1, line_end)
+    if s < e {
+        Option<(u64, u64)>.Some((s, e))
+    } else {
+        Option<(u64, u64)>.None
+    }
+}
+
+/// Extracts the first `model name` value from `/proc/cpuinfo`.
+pub fn parse_cpuinfo_model(buf: [u8]) -> str {
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if starts_with_at(buf, pos, line_end, "model name") {
+            if value_range_after_colon(buf, pos, line_end) is .Some(range) {
+                return bytes_slice_str(buf, range.0, range.1)
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    ""
+}
+
+/// Extracts the first `cpu MHz` value from `/proc/cpuinfo` as a whole MHz.
+pub fn parse_cpuinfo_freq_mhz(buf: [u8]) -> u32 {
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if starts_with_at(buf, pos, line_end, "cpu MHz") {
+            if value_range_after_colon(buf, pos, line_end) is .Some(range) {
+                let (s, e) = range
+                let at = s
+                let whole: u64 = 0
+                while at < e && buf[at] >= '0' && buf[at] <= '9' {
+                    whole = whole.saturating_mul(10).saturating_add((buf[at] - '0').to_u64())
+                    at += 1
+                }
+                return clamp_u32(whole)
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    0
+}

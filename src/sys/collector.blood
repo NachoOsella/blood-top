@@ -1,18 +1,154 @@
 namespace btop.sys
 
-/// Placeholder linear collector; implemented by the collector worker.
+/// Persistent-FD Linux `/proc` and `/sys` collector.
 pub linear struct LinuxCollector {
-    priv dummy: u8
+    priv cpu_state: CpuState
+    priv disk_state: DiskState
+    priv net_state: NetState
+    priv procs: ProcTracker
+    priv fd_stat: Option<std.os.Fd>
+    priv fd_meminfo: Option<std.os.Fd>
+    priv fd_loadavg: Option<std.os.Fd>
+    priv fd_uptime: Option<std.os.Fd>
+    priv fd_diskstats: Option<std.os.Fd>
+    priv fd_netdev: Option<std.os.Fd>
+    priv scratch: std.bytes.Bytes
+    priv sensors: Vec<SensorDesc>
+    priv gpu: GpuDesc
+    priv hostname: str
+    priv kernel_release: str
+    priv cpu_model: str
+    priv cpu_freq_mhz: u32
+    priv last_ns: u64
+    priv has_last: bool
 }
 
-pub fn LinuxCollector.open() -> LinuxCollector {
-    LinuxCollector { dummy: 0 }
+pub fn LinuxCollector.open() -> LinuxCollector needs { std.sys.Fs } {
+    let passwd_buf = std.bytes.Bytes.with_capacity(8192)
+    let passwd: Map<u32, str> = if read_path_into("/etc/passwd", mut passwd_buf) {
+        parse_passwd(passwd_buf.view_of())
+    } else {
+        Map.new()
+    }
+    let cpu_buf = std.bytes.Bytes.with_capacity(32_768)
+    let cpu_model: str = ""
+    let cpu_freq_mhz: u32 = 0
+    if read_path_into("/proc/cpuinfo", mut cpu_buf) {
+        cpu_model = parse_cpuinfo_model(cpu_buf.view_of())
+        cpu_freq_mhz = parse_cpuinfo_freq_mhz(cpu_buf.view_of())
+    }
+    let hostname = read_path_text_trimmed("/proc/sys/kernel/hostname")
+    let kernel_release = read_path_text_trimmed("/proc/sys/kernel/osrelease")
+    LinuxCollector {
+        cpu_state: CpuState.new()
+        disk_state: DiskState.new()
+        net_state: NetState.new()
+        procs: ProcTracker.new(move passwd)
+        fd_stat: open_persistent("/proc/stat")
+        fd_meminfo: open_persistent("/proc/meminfo")
+        fd_loadavg: open_persistent("/proc/loadavg")
+        fd_uptime: open_persistent("/proc/uptime")
+        fd_diskstats: open_persistent("/proc/diskstats")
+        fd_netdev: open_persistent("/proc/net/dev")
+        scratch: std.bytes.Bytes.with_capacity(65_536)
+        sensors: discover_sensors()
+        gpu: discover_gpu()
+        hostname
+        kernel_release
+        cpu_model
+        cpu_freq_mhz
+        last_ns: 0
+        has_last: false
+    }
 }
 
-pub fn LinuxCollector.sample(mut _c: LinuxCollector) -> btop.model.SystemSnapshot {
-    btop.model.SystemSnapshot.empty()
+pub fn LinuxCollector.sample(mut c: LinuxCollector) -> btop.model.SystemSnapshot needs { std.sys.Fs } {
+    let start_ns = std.perf.now_ns()
+    let dt_ns: u64 = if c.has_last && start_ns > c.last_ns {
+        start_ns - c.last_ns
+    } else {
+        0
+    }
+    c.last_ns = start_ns
+    c.has_last = true
+    let snap = btop.model.SystemSnapshot {}
+    snap.hostname = c.hostname.clone()
+    snap.kernel_release = c.kernel_release.clone()
+    snap.cpu.model_name = c.cpu_model.clone()
+    snap.cpu.freq_mhz = c.cpu_freq_mhz
+    if read_slot_into(c.fd_stat, "/proc/stat", mut c.scratch) {
+        snap.cpu = c.cpu_state.update(c.scratch.view_of(), dt_ns)
+        snap.cpu.model_name = c.cpu_model.clone()
+        snap.cpu.freq_mhz = c.cpu_freq_mhz
+    }
+    if read_slot_into(c.fd_loadavg, "/proc/loadavg", mut c.scratch) {
+        let (l1, l5, l15) = parse_loadavg(c.scratch.view_of())
+        snap.cpu.load1_x100 = l1
+        snap.cpu.load5_x100 = l5
+        snap.cpu.load15_x100 = l15
+    }
+    if read_slot_into(c.fd_uptime, "/proc/uptime", mut c.scratch) {
+        snap.uptime_secs = parse_uptime_secs(c.scratch.view_of())
+    }
+    if read_slot_into(c.fd_meminfo, "/proc/meminfo", mut c.scratch) {
+        snap.mem = parse_meminfo(c.scratch.view_of())
+    }
+    if read_slot_into(c.fd_diskstats, "/proc/diskstats", mut c.scratch) {
+        snap.disk = c.disk_state.sample(c.scratch.view_of(), dt_ns)
+    }
+    if read_slot_into(c.fd_netdev, "/proc/net/dev", mut c.scratch) {
+        snap.net = c.net_state.sample(c.scratch.view_of(), dt_ns)
+    }
+    let n_if = snap.net.interfaces.len()
+    for i in 0..n_if {
+        let up = read_iface_up(snap.net.interfaces[i].name, mut c.scratch)
+        snap.net.interfaces[i].is_up = up
+    }
+    snap.sensors = sample_sensors(c.sensors, mut c.scratch)
+    snap.gpu = sample_gpu(c.gpu, mut c.scratch)
+    let ncpus = snap.cpu.cores.len()
+    let total_delta = c.cpu_state.last_total_delta
+    let ps = c.procs.sample(total_delta, ncpus)
+    snap.procs = ps.procs
+    snap.total_procs = ps.total_procs
+    snap.running_procs = ps.running_procs
+    snap.total_threads = ps.total_threads
+    let end_ns = std.perf.now_ns()
+    snap.timestamp_ns = end_ns
+    snap.sample_us = if end_ns >= start_ns {
+        (end_ns - start_ns) / 1000
+    } else {
+        0
+    }
+    snap
 }
 
-pub fn LinuxCollector.close(move c: LinuxCollector) {
-    let LinuxCollector { dummy: _ } = move c
+pub fn LinuxCollector.close(move c: LinuxCollector) needs { std.sys.Fs } {
+    let LinuxCollector {
+        cpu_state: _
+        disk_state: _
+        net_state: _
+        procs: _
+        fd_stat
+        fd_meminfo
+        fd_loadavg
+        fd_uptime
+        fd_diskstats
+        fd_netdev
+        scratch: _
+        sensors: _
+        gpu: _
+        hostname: _
+        kernel_release: _
+        cpu_model: _
+        cpu_freq_mhz: _
+        last_ns: _
+        has_last: _
+    } = move c
+    close_persistent(move fd_stat)
+    close_persistent(move fd_meminfo)
+    close_persistent(move fd_loadavg)
+    close_persistent(move fd_uptime)
+    close_persistent(move fd_diskstats)
+    close_persistent(move fd_netdev)
 }

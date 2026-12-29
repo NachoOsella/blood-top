@@ -1,0 +1,261 @@
+namespace btop.sys
+
+pub struct SensorDesc {
+    pub input_path: str = ""
+    pub label: str = ""
+    pub crit_mc: i32 = 0
+}
+
+pub struct GpuDesc {
+    pub available: bool = false
+    pub name: str = ""
+    pub busy_path: str = ""
+    pub vram_used_path: str = ""
+    pub vram_total_path: str = ""
+    pub temp_path: str = ""
+}
+
+pub fn GpuDesc.absent() -> GpuDesc {
+    GpuDesc {}
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn parse_hex_text(text: str) -> u64 {
+    let b: [u8] = text
+    let (s, e) = next_token(b, 0)
+    if s < e {
+        parse_hex_u64_range(b, s, e) ?? 0
+    } else {
+        0
+    }
+}
+
+priv fn extract_line_value(text: [u8], key: str) -> str {
+    let k: [u8] = key
+    let len = text.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(text, pos)
+        if starts_with_at(text, pos, nl, key) {
+            let eq = pos + k.len()
+            if eq < nl && text[eq] == '=' {
+                let (vs, ve) = next_token_in(text, eq + 1, nl)
+                if vs < ve {
+                    return bytes_slice_str(text, vs, ve)
+                }
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    ""
+}
+
+priv fn gpu_label(vendor: u64, driver: str) -> str {
+    let base: str = if vendor == 0x1002 {
+        "AMD GPU"
+    } else if vendor == 0x8086 {
+        "Intel GPU"
+    } else if vendor == 0x10de {
+        "NVIDIA GPU"
+    } else {
+        "GPU"
+    }
+    if driver.len() > 0 {
+        "$base ($driver)"
+    } else {
+        base
+    }
+}
+
+/// Discovers hwmon temperature inputs once from `/sys/class/hwmon`.
+priv fn discover_sensors() -> Vec<SensorDesc> needs { std.sys.Fs } {
+    let out: Vec<SensorDesc> = []
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list("/sys/class/hwmon")?
+    } catch {
+        std.sys.IoError { .. } => [],
+    }
+    for e in entries {
+        if !e.name.starts_with("hwmon") {
+            continue
+        }
+        let dir: str = "/sys/class/hwmon/${e.name}"
+        let hw_name = read_path_text_trimmed("$dir/name")
+        let files: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(dir)?
+        } catch {
+            std.sys.IoError { .. } => [],
+        }
+        for f in files {
+            if !f.name.starts_with("temp") || !f.name.ends_with("_input") {
+                continue
+            }
+            let nlen = f.name.len()
+            if nlen <= 6 {
+                continue
+            }
+            let fb: [u8] = f.name
+            let stem: str = bytes_slice_str(fb, 0, nlen - 6)
+            let input_path: str = "$dir/${f.name}"
+            let label_path: str = "$dir/${stem}_label"
+            let crit_path: str = "$dir/${stem}_crit"
+            let label_read = read_path_text_trimmed(label_path)
+            let label: str = if label_read.len() > 0 {
+                label_read
+            } else if hw_name.len() > 0 {
+                hw_name.clone()
+            } else {
+                stem
+            }
+            let crit_mc: i32 = if read_path_i64(crit_path) is .Some(v) {
+                clamp_i32(v)
+            } else {
+                0
+            }
+            out.push(SensorDesc { input_path, label, crit_mc })
+        }
+    }
+    out
+}
+
+/// Discovers the first DRM GPU device and its readable sysfs telemetry files once.
+priv fn discover_gpu() -> GpuDesc needs { std.sys.Fs } {
+    let out = GpuDesc.absent()
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list("/sys/class/drm")?
+    } catch {
+        std.sys.IoError { .. } => [],
+    }
+    let best_num: u32 = 4_294_967_295
+    for e in entries {
+        if !e.name.starts_with("card") {
+            continue
+        }
+        let nb: [u8] = e.name
+        if nb.len() <= 4 {
+            continue
+        }
+        if parse_pid_bytes(nb, 4, nb.len()) is .Some(num) {
+            if num < best_num {
+                let card_dir: str = "/sys/class/drm/${e.name}"
+                let dev_dir: str = "$card_dir/device"
+                if path_exists(dev_dir) {
+                    let vendor = parse_hex_text(read_path_text("$dev_dir/vendor"))
+                    let uevent = read_path_text("$dev_dir/uevent")
+                    let driver = extract_line_value(uevent, "DRIVER")
+                    let busy_p: str = "$dev_dir/gpu_busy_percent"
+                    let used_p: str = "$dev_dir/mem_info_vram_used"
+                    let total_p: str = "$dev_dir/mem_info_vram_total"
+                    let has_busy = path_exists(busy_p)
+                    let has_used = path_exists(used_p)
+                    let has_total = path_exists(total_p)
+                    let temp_p: str = ""
+                    let hw_dir: str = "$dev_dir/hwmon"
+                    let hw_entries: Vec<std.sys.DirEntry> = try {
+                        std.sys.Fs.list(hw_dir)?
+                    } catch {
+                        std.sys.IoError { .. } => [],
+                    }
+                    for h in hw_entries {
+                        if h.name.starts_with("hwmon") {
+                            let cand: str = "$hw_dir/${h.name}/temp1_input"
+                            if path_exists(cand) {
+                                temp_p = cand
+                                break
+                            }
+                        }
+                    }
+                    best_num = num
+                    out.available = true
+                    out.name = gpu_label(vendor, driver)
+                    if has_busy {
+                        out.busy_path = busy_p
+                    }
+                    if has_used {
+                        out.vram_used_path = used_p
+                    }
+                    if has_total {
+                        out.vram_total_path = total_p
+                    }
+                    out.temp_path = temp_p
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Reads all discovered temperature sensors using a reused scratch buffer.
+priv fn sample_sensors(descs: [SensorDesc], mut buf: std.bytes.Bytes) -> Vec<btop.model.SensorSample> needs { std.sys.Fs } {
+    let out: Vec<btop.model.SensorSample> = Vec.with_capacity(descs.len())
+    for d in descs {
+        if read_path_into(d.input_path, mut buf) {
+            let b = buf.view_of()
+            let (s, e) = next_token(b, 0)
+            if s < e {
+                if parse_i64_range(b, s, e) is .Some(v) {
+                    out.push(btop.model.SensorSample {
+                        label: d.label.clone()
+                        temp_mc: clamp_i32(v)
+                        crit_mc: d.crit_mc
+                    })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Reads the discovered GPU's busy, VRAM, and temperature values using a reused buffer.
+priv fn sample_gpu(desc: GpuDesc, mut buf: std.bytes.Bytes) -> btop.model.GpuSnapshot needs { std.sys.Fs } {
+    let out = btop.model.GpuSnapshot {}
+    if !desc.available {
+        return out
+    }
+    out.available = true
+    out.name = desc.name.clone()
+    if desc.busy_path.len() > 0 {
+        if read_path_into(desc.busy_path, mut buf) {
+            let b = buf.view_of()
+            let (s, e) = next_token(b, 0)
+            if s < e {
+                if parse_u64_range(b, s, e) is .Some(pct) {
+                    out.busy_permille = clamp_permille(pct.saturating_mul(10))
+                }
+            }
+        }
+    }
+    if desc.vram_used_path.len() > 0 {
+        if read_path_into(desc.vram_used_path, mut buf) {
+            if parse_first_u64_trimmed(buf.view_of()) is .Some(v) {
+                out.vram_used_bytes = v
+            }
+        }
+    }
+    if desc.vram_total_path.len() > 0 {
+        if read_path_into(desc.vram_total_path, mut buf) {
+            if parse_first_u64_trimmed(buf.view_of()) is .Some(v) {
+                out.vram_total_bytes = v
+            }
+        }
+    }
+    if desc.temp_path.len() > 0 {
+        if read_path_into(desc.temp_path, mut buf) {
+            if parse_first_i64_trimmed(buf.view_of()) is .Some(v) {
+                out.temp_mc = clamp_i32(v)
+            }
+        }
+    }
+    out
+}

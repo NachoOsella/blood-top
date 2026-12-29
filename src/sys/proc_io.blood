@@ -1,0 +1,392 @@
+namespace btop.sys
+
+/// Reads all bytes from `fd` from offset 0 into `buf`, clearing `buf` first.
+priv fn read_at_all(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    buf.clear()
+    loop (at: u64 = 0, total: u64 = 0) {
+        let n = std.sys.Fs.read_at(fd, at, 16_384, mut buf)?
+        if n == 0 {
+            break total
+        } else {
+            continue(at + n, total + n)
+        }
+    }
+}
+
+/// Reads at most `max_bytes` from offset 0 of `fd` into `buf`, clearing `buf` first.
+priv fn read_at_bounded(fd: std.os.Fd, max_bytes: u64, mut buf: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    buf.clear()
+    std.sys.Fs.read_at(fd, 0, max_bytes, mut buf)?
+}
+
+/// Opens `path` read-only, returning `.None` on any error.
+priv fn open_persistent(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        Option<std.os.Fd>.Some(fd)
+    } catch {
+        std.sys.IoError { .. } => Option<std.os.Fd>.None,
+    }
+}
+
+/// Closes an optional persistent descriptor.
+priv fn close_persistent(move slot: Option<std.os.Fd>) needs { std.sys.Fs } {
+    match move slot {
+        .Some(fd) => std.sys.Fs.close_quiet(move fd),
+        .None => (),
+    }
+}
+
+/// Reads all of `path` into `buf` by opening, reading, and closing a fresh descriptor.
+priv fn read_path_into(path: str, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    buf.clear()
+    let fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    } catch {
+        std.sys.IoError { .. } => { return false }
+    }
+    let ok: bool = try {
+        let _ = read_at_all(fd, mut buf)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Fs.close_quiet(move fd)
+    ok
+}
+
+/// Reads at most `max_bytes` of `path` into `buf` with one pread.
+priv fn read_path_bounded(path: str, max_bytes: u64, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    buf.clear()
+    let fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    } catch {
+        std.sys.IoError { .. } => { return false }
+    }
+    let ok: bool = try {
+        let _ = read_at_bounded(fd, max_bytes, mut buf)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Fs.close_quiet(move fd)
+    ok
+}
+
+/// Reads `path` through a persistent descriptor when available, falling back to a fresh open.
+priv fn read_slot_into(slot: Option<std.os.Fd>, path: str, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    buf.clear()
+    if slot is .Some(fd) {
+        let ok: bool = try {
+            let _ = read_at_all(fd, mut buf)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if ok && buf.len() > 0 {
+            return true
+        }
+        buf.clear()
+    }
+    read_path_into(path, mut buf)
+}
+
+/// Reads a whole file as lossy UTF-8 text; returns "" on failure.
+priv fn read_path_text(path: str) -> str needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    if read_path_into(path, mut buf) {
+        std.text.from_utf8_lossy(buf.view_of())
+    } else {
+        ""
+    }
+}
+
+/// Reads a file and trims surrounding ASCII whitespace, returning owned text.
+priv fn read_path_text_trimmed(path: str) -> str needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    if read_path_into(path, mut buf) {
+        let bytes = buf.view_of()
+        let s = std.bytes.trim_ascii_start(bytes)
+        let t = std.bytes.trim_ascii_end(s)
+        std.text.from_utf8_lossy(t)
+    } else {
+        ""
+    }
+}
+
+/// Parses the first signed integer in a file, returning `.None` on failure.
+priv fn read_path_i64(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.with_capacity(128)
+    if !read_path_into(path, mut buf) {
+        return Option<i64>.None
+    }
+    parse_first_i64_trimmed(buf.view_of())
+}
+
+/// Parses an unsigned decimal integer from `buf[start..end]` without allocating.
+priv fn parse_u64_range(buf: [u8], start: u64, end: u64) -> Option<u64> {
+    if start >= end || end > buf.len() {
+        return Option<u64>.None
+    }
+    loop (i: u64 = start, acc: u64 = 0) {
+        if i >= end {
+            break Option<u64>.Some(acc)
+        } else {
+            let b = buf[i]
+            if b < '0' || b > '9' {
+                break Option<u64>.None
+            } else {
+                let digit = (b - '0').to_u64()
+                if acc > (std.u64.MAX - digit) / 10 {
+                    break Option<u64>.None
+                } else {
+                    continue(i + 1, acc * 10 + digit)
+                }
+            }
+        }
+    }
+}
+
+/// Parses a signed decimal integer from `buf[start..end]` without allocating.
+priv fn parse_i64_range(buf: [u8], start: u64, end: u64) -> Option<i64> {
+    if start >= end || end > buf.len() {
+        return Option<i64>.None
+    }
+    if buf[start] == '-' {
+        let mag = parse_u64_range(buf, start + 1, end)
+        if mag is .Some(m) {
+            if m > 9_223_372_036_854_775_807 {
+                return Option<i64>.None
+            }
+            return Option<i64>.Some((0 - m.to_i64()))
+        }
+        return Option<i64>.None
+    }
+    let mag = parse_u64_range(buf, start, end)
+    if mag is .Some(m) {
+        if m > 9_223_372_036_854_775_807 {
+            return Option<i64>.None
+        }
+        return Option<i64>.Some(m.to_i64())
+    }
+    Option<i64>.None
+}
+
+/// Parses a signed decimal integer that may be surrounded by ASCII whitespace.
+priv fn parse_first_i64_trimmed(buf: [u8]) -> Option<i64> {
+    let (s, e) = next_token_in(buf, 0, buf.len())
+    if s >= e {
+        Option<i64>.None
+    } else {
+        parse_i64_range(buf, s, e)
+    }
+}
+
+/// Parses the first unsigned decimal integer in `buf`, ignoring surrounding whitespace.
+priv fn parse_first_u64_trimmed(buf: [u8]) -> Option<u64> {
+    let (s, e) = next_token_in(buf, 0, buf.len())
+    if s >= e {
+        Option<u64>.None
+    } else {
+        parse_u64_range(buf, s, e)
+    }
+}
+
+/// Parses an unsigned hex integer with optional 0x prefix from `buf[start..end]`.
+priv fn parse_hex_u64_range(buf: [u8], start: u64, end: u64) -> Option<u64> {
+    let at: u64 = if start + 2 <= end && buf[start] == '0' && (buf[start + 1] == 'x' || buf[start + 1] == 'X') {
+        start + 2
+    } else {
+        start
+    }
+    if at >= end {
+        return Option<u64>.None
+    }
+    loop (i: u64 = at, acc: u64 = 0) {
+        if i >= end {
+            break Option<u64>.Some(acc)
+        } else {
+            let b = buf[i]
+            let digit: u64 = if b >= '0' && b <= '9' {
+                (b - '0').to_u64()
+            } else if b >= 'a' && b <= 'f' {
+                (b - 'a' + 10).to_u64()
+            } else if b >= 'A' && b <= 'F' {
+                (b - 'A' + 10).to_u64()
+            } else {
+                break Option<u64>.None
+            }
+            if acc > (std.u64.MAX - digit) / 16 {
+                break Option<u64>.None
+            } else {
+                continue(i + 1, acc * 16 + digit)
+            }
+        }
+    }
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+/// Returns the byte range of the next whitespace-delimited token inside `[from..limit]`.
+priv fn next_token_in(buf: [u8], from: u64, limit: u64) -> (u64, u64) {
+    let bound = if limit > buf.len() { buf.len() } else { limit }
+    let at = if from > bound { bound } else { from }
+    while at < bound && is_ws(buf[at]) {
+        at += 1
+    }
+    let start = at
+    while at < bound && !is_ws(buf[at]) {
+        at += 1
+    }
+    (start, at)
+}
+
+/// Returns the next token range in the whole buffer.
+priv fn next_token(buf: [u8], from: u64) -> (u64, u64) {
+    next_token_in(buf, from, buf.len())
+}
+
+/// Returns whether `buf[at..limit]` starts with the ASCII literal `lit`.
+priv fn starts_with_at(buf: [u8], at: u64, limit: u64, lit: str) -> bool {
+    let p: [u8] = lit
+    if at > limit || limit > buf.len() || p.len() > limit - at {
+        return false
+    }
+    for i in 0..p.len() {
+        if buf[at + i] != p[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns whether `buf[at..limit]` equals the ASCII literal `lit` exactly.
+priv fn eq_at(buf: [u8], at: u64, limit: u64, lit: str) -> bool {
+    let p: [u8] = lit
+    if at > limit || limit > buf.len() || p.len() != limit - at {
+        return false
+    }
+    starts_with_at(buf, at, limit, lit)
+}
+
+/// Copies a byte range into an owned lossy UTF-8 string.
+priv fn bytes_slice_str(buf: [u8], from: u64, to: u64) -> str {
+    if from >= to || to > buf.len() {
+        return ""
+    }
+    std.text.from_utf8_lossy(buf[from..to])
+}
+
+/// Parses a decimal PID from raw bytes with no allocation.
+priv fn parse_pid_bytes(buf: [u8], from: u64, to: u64) -> Option<u32> {
+    if from >= to || to > buf.len() {
+        return Option<u32>.None
+    }
+    let acc: u64 = 0
+    loop (i: u64 = from, acc: u64 = 0) {
+        if i >= to {
+            if acc > 4_294_967_295 {
+                break Option<u32>.None
+            }
+            break Option<u32>.Some(acc.to_u32())
+        } else {
+            let b = buf[i]
+            if b < '0' || b > '9' {
+                break Option<u32>.None
+            } else {
+                let digit = (b - '0').to_u64()
+                if acc > (4_294_967_295 - digit) / 10 {
+                    break Option<u32>.None
+                } else {
+                    continue(i + 1, acc * 10 + digit)
+                }
+            }
+        }
+    }
+}
+
+/// Parses a decimal PID from an entry name.
+priv fn parse_pid_name(name: str) -> Option<u32> {
+    let b: [u8] = name
+    if b.len() == 0 {
+        return Option<u32>.None
+    }
+    parse_pid_bytes(b, 0, b.len())
+}
+
+/// Parses every numeric PID directly from raw linux_dirent64 records, zero allocations.
+priv fn scan_dirent_pids(buf: [u8], mut out: Vec<u32>) {
+    let limit = buf.len()
+    let off: u64 = 0
+    while off + 19 <= limit {
+        let reclen = std.bytes.load_u16_le(buf, off + 16).to_u64()
+        if reclen < 19 || off + reclen > limit {
+            break
+        }
+        let name_start = off + 19
+        let name_end = off + reclen
+        let p = name_start
+        while p < name_end && buf[p] != 0 {
+            p += 1
+        }
+        if p > name_start {
+            if parse_pid_bytes(buf, name_start, p) is .Some(pid) {
+                out.push(pid)
+            }
+        }
+        off += reclen
+    }
+}
+
+/// Clamps a u64 into u16.
+priv fn clamp_u16(v: u64) -> u16 {
+    if v > 65_535 { 65_535 } else { v.to_u16() }
+}
+
+/// Clamps a u64 into u32.
+priv fn clamp_u32(v: u64) -> u32 {
+    if v > 4_294_967_295 { 4_294_967_295 } else { v.to_u32() }
+}
+
+/// Clamps a u64 into a permille value (0..=1000) as u16.
+priv fn clamp_permille(v: u64) -> u16 {
+    if v > 1000 { 1000 } else { v.to_u16() }
+}
+
+/// Clamps an i64 into i32.
+priv fn clamp_i32(v: i64) -> i32 {
+    if v > 2_147_483_647 {
+        2_147_483_647
+    } else if v < -2_147_483_648 {
+        -2_147_483_647 - 1
+    } else {
+        v.to_i32()
+    }
+}
+
+/// Converts a non-negative u64 to u32, failing if it does not fit.
+priv fn to_u32_checked(v: u64) -> Option<u32> {
+    if v > 4_294_967_295 {
+        Option<u32>.None
+    } else {
+        Option<u32>.Some(v.to_u32())
+    }
+}
+
+/// Converts a counter delta over `dt_ns` into a per-second rate without overflow traps.
+priv fn rate_per_sec(delta: u64, dt_ns: u64) -> u64 {
+    if delta == 0 || dt_ns == 0 {
+        return 0
+    }
+    let scaled = delta.saturating_mul(1_000_000_000)
+    scaled / dt_ns
+}
+
+priv fn find_newline(buf: [u8], from: u64) -> u64 {
+    if from >= buf.len() {
+        return buf.len()
+    }
+    std.bytes.find_byte(buf, from, buf.len(), '\n')
+}

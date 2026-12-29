@@ -1,6 +1,6 @@
 namespace btop
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.sys.Fs } {
     let collector = btop.sys.LinuxCollector.open()
     let snap = collector.sample()
     btop.sys.LinuxCollector.close(move collector)

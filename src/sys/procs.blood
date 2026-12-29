@@ -1,0 +1,403 @@
+namespace btop.sys
+
+@derive(Copy)
+pub struct ProcStat {
+    pub pid: u32 = 0
+    pub ppid: u32 = 0
+    pub state: btop.model.ProcState = .Unknown
+    pub utime: u64 = 0
+    pub stime: u64 = 0
+    pub nice: i32 = 0
+    pub num_threads: u32 = 1
+    pub starttime: u64 = 0
+    pub vsize: u64 = 0
+    pub rss_pages: u64 = 0
+    pub comm_start: u64 = 0
+    pub comm_end: u64 = 0
+}
+
+pub struct ProcMeta {
+    pub starttime_ticks: u64 = 0
+    pub cmdline: str = ""
+    pub uid: u32 = 0
+    pub username: str = ""
+}
+
+@derive(Copy)
+pub struct ProcPrev {
+    pub starttime_ticks: u64 = 0
+    pub cpu_ticks: u64 = 0
+}
+
+pub struct ProcSample {
+    pub procs: Vec<btop.model.ProcInfo> = []
+    pub total_procs: u32 = 0
+    pub running_procs: u32 = 0
+    pub total_threads: u32 = 0
+}
+
+pub struct ProcTracker {
+    priv passwd: Map<u32, str>
+    priv meta: Map<u32, ProcMeta>
+    priv prev: Map<u32, ProcPrev>
+    priv scratch: std.bytes.Bytes
+    priv seen: Vec<u32>
+}
+
+pub fn ProcTracker.new(move passwd: Map<u32, str>) -> ProcTracker {
+    ProcTracker {
+        passwd
+        meta: Map.new()
+        prev: Map.new()
+        scratch: std.bytes.Bytes.with_capacity(4096)
+        seen: Vec.with_capacity(512)
+    }
+}
+
+priv fn state_from_char(c: u8) -> btop.model.ProcState {
+    if c == 'R' {
+        .Running
+    } else if c == 'S' {
+        .Sleeping
+    } else if c == 'D' {
+        .DiskSleep
+    } else if c == 'T' || c == 't' {
+        .Stopped
+    } else if c == 'Z' {
+        .Zombie
+    } else if c == 'I' {
+        .Idle
+    } else {
+        .Unknown
+    }
+}
+
+/// Parses `/proc/<pid>/stat`, locating the first `(` and last `)` so comm with spaces parses.
+pub fn parse_proc_stat(pid: u32, buf: [u8]) -> Option<ProcStat> {
+    let len = buf.len()
+    if len == 0 {
+        return Option<ProcStat>.None
+    }
+    let open_idx: u64 = 0
+    if std.bytes.find_byte_opt(buf, '(') is .Some(v) {
+        open_idx = v
+    } else {
+        return Option<ProcStat>.None
+    }
+    let close_idx: u64 = 0
+    if std.bytes.rfind_byte(buf, ')') is .Some(v) {
+        close_idx = v
+    } else {
+        return Option<ProcStat>.None
+    }
+    if close_idx <= open_idx || close_idx + 1 >= len {
+        return Option<ProcStat>.None
+    }
+    let state_v = btop.model.ProcState.Unknown
+    let ppid_v: u32 = 0
+    let utime_v: u64 = 0
+    let stime_v: u64 = 0
+    let nice_v: i32 = 0
+    let threads_v: u32 = 1
+    let starttime_v: u64 = 0
+    let vsize_v: u64 = 0
+    let rss_v: u64 = 0
+    let at: u64 = close_idx + 1
+    for idx in 0..22 {
+        let (s, e) = next_token_in(buf, at, len)
+        if s >= e {
+            return Option<ProcStat>.None
+        }
+        if idx == 0 {
+            state_v = state_from_char(buf[s])
+        } else if idx == 1 {
+            if parse_u64_range(buf, s, e) is .Some(v) {
+                if to_u32_checked(v) is .Some(p) {
+                    ppid_v = p
+                } else {
+                    return Option<ProcStat>.None
+                }
+            } else {
+                return Option<ProcStat>.None
+            }
+        } else if idx == 11 {
+            if parse_u64_range(buf, s, e) is .Some(v) {
+                utime_v = v
+            } else {
+                return Option<ProcStat>.None
+            }
+        } else if idx == 12 {
+            if parse_u64_range(buf, s, e) is .Some(v) {
+                stime_v = v
+            } else {
+                return Option<ProcStat>.None
+            }
+        } else if idx == 16 {
+            if parse_i64_range(buf, s, e) is .Some(v) {
+                nice_v = clamp_i32(v)
+            } else {
+                return Option<ProcStat>.None
+            }
+        } else if idx == 17 {
+            if parse_u64_range(buf, s, e) is .Some(v) {
+                if to_u32_checked(v) is .Some(t) {
+                    threads_v = t
+                } else {
+                    return Option<ProcStat>.None
+                }
+            } else {
+                return Option<ProcStat>.None
+            }
+        } else if idx == 19 {
+            if parse_u64_range(buf, s, e) is .Some(v) {
+                starttime_v = v
+            } else {
+                return Option<ProcStat>.None
+            }
+        } else if idx == 20 {
+            if parse_u64_range(buf, s, e) is .Some(v) {
+                vsize_v = v
+            } else {
+                return Option<ProcStat>.None
+            }
+        } else if idx == 21 {
+            if parse_u64_range(buf, s, e) is .Some(v) {
+                rss_v = v
+            } else {
+                return Option<ProcStat>.None
+            }
+        }
+        at = e
+    }
+    Option<ProcStat>.Some(ProcStat {
+        pid
+        ppid: ppid_v
+        state: state_v
+        utime: utime_v
+        stime: stime_v
+        nice: nice_v
+        num_threads: threads_v
+        starttime: starttime_v
+        vsize: vsize_v
+        rss_pages: rss_v
+        comm_start: open_idx + 1
+        comm_end: close_idx
+    })
+}
+
+/// Parses `/etc/passwd` into uid -> username once.
+pub fn parse_passwd(buf: [u8]) -> Map<u32, str> {
+    let out: Map<u32, str> = Map.new()
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if line_end > pos && buf[pos] != '#' {
+            let c1 = std.bytes.find_byte(buf, pos, line_end, ':')
+            if c1 < line_end {
+                let c2 = std.bytes.find_byte(buf, c1 + 1, line_end, ':')
+                if c2 < line_end {
+                    let c3 = std.bytes.find_byte(buf, c2 + 1, line_end, ':')
+                    if c3 < line_end {
+                        if parse_pid_bytes(buf, c2 + 1, c3) is .Some(uid) {
+                            let user = bytes_slice_str(buf, pos, c1)
+                            out.insert(uid, user)
+                        }
+                    }
+                }
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    out
+}
+
+/// Parses the real UID from `/proc/<pid>/status`.
+pub fn parse_proc_status_uid(buf: [u8]) -> u32 {
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if line_end >= pos + 4 && starts_with_at(buf, pos, line_end, "Uid:") {
+            let (s, e) = next_token_in(buf, pos + 4, line_end)
+            if s < e {
+                if parse_u64_range(buf, s, e) is .Some(v) {
+                    if to_u32_checked(v) is .Some(uid) {
+                        return uid
+                    }
+                }
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    0
+}
+
+/// Converts NUL-separated `/proc/<pid>/cmdline` bytes into a display string.
+pub fn parse_cmdline(raw: [u8]) -> str {
+    let end: u64 = raw.len()
+    while end > 0 && raw[end - 1] == 0 {
+        end -= 1
+    }
+    if end == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(end + 1)
+    for i in 0..end {
+        let b = raw[i]
+        if b == 0 {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Reads the current process's real UID from `/proc/self/status`.
+pub fn self_uid() -> u32 needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.with_capacity(1024)
+    if read_path_bounded("/proc/self/status", 1024, mut buf) {
+        parse_proc_status_uid(buf.view_of())
+    } else {
+        0
+    }
+}
+
+/// Scans `/proc`, parses each process stat, updates metadata and CPU deltas, and prunes dead PIDs.
+pub fn ProcTracker.sample(mut t: ProcTracker, total_cpu_delta: u64, ncpus: u64) -> ProcSample needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list("/proc")?
+    } catch {
+        std.sys.IoError { .. } => [],
+    }
+    let procs: Vec<btop.model.ProcInfo> = Vec.with_capacity(entries.len())
+    let running: u32 = 0
+    let total_threads: u32 = 0
+    t.seen.clear()
+    for e in entries {
+        if parse_pid_name(e.name) is .Some(pid) {
+            let stat_path: str = "/proc/$pid/stat"
+            if read_path_bounded(stat_path, 4096, mut t.scratch) {
+                if parse_proc_stat(pid, t.scratch.view_of()) is .Some(pstat) {
+                    let name_raw = bytes_slice_str(t.scratch.view_of(), pstat.comm_start, pstat.comm_end)
+                    let name: str = if name_raw.len() > 0 { name_raw } else { "[unknown]" }
+                    let cmdline: str = ""
+                    let uid: u32 = 0
+                    let username: str = ""
+                    let found: bool = false
+                    if t.meta.get_view(pid) is .Some(m) {
+                        if m.starttime_ticks == pstat.starttime {
+                            cmdline = m.cmdline.clone()
+                            uid = m.uid
+                            username = m.username.clone()
+                            found = true
+                        }
+                    }
+                    if !found {
+                        let cmd_raw: str = ""
+                        let cmd_path: str = "/proc/$pid/cmdline"
+                        if read_path_bounded(cmd_path, 4096, mut t.scratch) {
+                            cmd_raw = parse_cmdline(t.scratch.view_of())
+                        }
+                        let cmdline_val: str = if cmd_raw.len() > 0 { cmd_raw } else { "[$name]" }
+                        let status_path: str = "/proc/$pid/status"
+                        let uid_val: u32 = if read_path_bounded(status_path, 4096, mut t.scratch) {
+                            parse_proc_status_uid(t.scratch.view_of())
+                        } else {
+                            0
+                        }
+                        let user_val: str = t.passwd.get_cloned(uid_val) ?? "$uid_val"
+                        t.meta.insert(pid, ProcMeta {
+                            starttime_ticks: pstat.starttime
+                            cmdline: cmdline_val.clone()
+                            uid: uid_val
+                            username: user_val.clone()
+                        })
+                        cmdline = cmdline_val
+                        uid = uid_val
+                        username = user_val
+                    }
+                    let ticks_total = pstat.utime.saturating_add(pstat.stime)
+                    let cpu_permille: u32 = 0
+                    if t.prev.get_view(pid) is .Some(p) {
+                        if p.starttime_ticks == pstat.starttime {
+                            let delta = ticks_total.saturating_sub(p.cpu_ticks)
+                            if total_cpu_delta > 0 && ncpus > 0 && delta > 0 {
+                                let scaled = delta.saturating_mul(1000).saturating_mul(ncpus)
+                                let max_v = ncpus.saturating_mul(1000)
+                                let clamped = std.num.min(scaled / total_cpu_delta, max_v)
+                                cpu_permille = clamp_u32(clamped)
+                            }
+                        }
+                    }
+                    t.prev.insert(pid, ProcPrev {
+                        starttime_ticks: pstat.starttime
+                        cpu_ticks: ticks_total
+                    })
+                    let is_kernel = pstat.ppid == 2 || pid == 2 || (pstat.vsize == 0 && cmdline.is_empty())
+                    procs.push(btop.model.ProcInfo {
+                        pid
+                        ppid: pstat.ppid
+                        uid
+                        user: username
+                        name
+                        cmdline
+                        state: pstat.state
+                        cpu_permille
+                        rss_kib: pstat.rss_pages.saturating_mul(4)
+                        vsize_kib: pstat.vsize / 1024
+                        threads: pstat.num_threads
+                        nice: pstat.nice
+                        cpu_time_secs: ticks_total / 100
+                        starttime_ticks: pstat.starttime
+                        is_kernel
+                        tree_depth: 0
+                        tree_last: false
+                        has_children: false
+                    })
+                    if pstat.state is .Running {
+                        running = running.saturating_add(1)
+                    }
+                    total_threads = total_threads.saturating_add(pstat.num_threads)
+                    t.seen.push(pid)
+                }
+            }
+        }
+    }
+    let dead: Vec<u32> = []
+    for k in t.meta.keys_view() {
+        if !t.seen.contains(k) {
+            dead.push(k)
+        }
+    }
+    for i in 0..dead.len() {
+        let _ = t.meta.remove(dead[i])
+    }
+    dead.clear()
+    for k in t.prev.keys_view() {
+        if !t.seen.contains(k) {
+            dead.push(k)
+        }
+    }
+    for i in 0..dead.len() {
+        let _ = t.prev.remove(dead[i])
+    }
+    let total_procs = clamp_u32(procs.len())
+    ProcSample {
+        procs
+        total_procs
+        running_procs: running
+        total_threads
+    }
+}

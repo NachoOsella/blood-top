@@ -1,0 +1,327 @@
+namespace btop.sys
+
+@derive(Copy)
+pub struct DiskPrev {
+    pub sectors_read: u64 = 0
+    pub sectors_written: u64 = 0
+    pub io_ms: u64 = 0
+}
+
+pub struct DiskState {
+    pub prev: Map<str, DiskPrev>
+}
+
+pub fn DiskState.new() -> DiskState {
+    DiskState { prev: Map.new() }
+}
+
+priv fn all_lower_letters(buf: [u8], from: u64, to: u64) -> bool {
+    if from >= to {
+        return false
+    }
+    for i in from..to {
+        let b = buf[i]
+        if b < 'a' || b > 'z' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn all_digits(buf: [u8], from: u64, to: u64) -> bool {
+    if from >= to {
+        return false
+    }
+    for i in from..to {
+        let b = buf[i]
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn match_letter_disk(buf: [u8], from: u64, to: u64, prefix: str) -> bool {
+    let p: [u8] = prefix
+    if from >= to || p.len() >= to - from {
+        return false
+    }
+    if !starts_with_at(buf, from, to, prefix) {
+        return false
+    }
+    all_lower_letters(buf, from + p.len(), to)
+}
+
+/// Returns whether `buf[from..to]` names a whole block device (not a partition or virtual disk).
+pub fn is_whole_disk_name(buf: [u8], from: u64, to: u64) -> bool {
+    if from >= to || to > buf.len() {
+        return false
+    }
+    if match_letter_disk(buf, from, to, "sd") {
+        return true
+    }
+    if match_letter_disk(buf, from, to, "vd") {
+        return true
+    }
+    if match_letter_disk(buf, from, to, "hd") {
+        return true
+    }
+    if match_letter_disk(buf, from, to, "xvd") {
+        return true
+    }
+    if starts_with_at(buf, from, to, "nvme") {
+        let a = from + 4
+        let b: u64 = a
+        while b < to && buf[b] >= '0' && buf[b] <= '9' {
+            b += 1
+        }
+        if b == a || b >= to || buf[b] != 'n' {
+            return false
+        }
+        let c = b + 1
+        let d: u64 = c
+        while d < to && buf[d] >= '0' && buf[d] <= '9' {
+            d += 1
+        }
+        return d > c && d == to
+    }
+    if starts_with_at(buf, from, to, "mmcblk") {
+        let a = from + 6
+        if a >= to {
+            return false
+        }
+        return all_digits(buf, a, to)
+    }
+    false
+}
+
+/// Parses `/proc/diskstats` into whole-disk throughput samples.
+pub fn DiskState.sample(mut st: DiskState, buf: [u8], dt_ns: u64) -> btop.model.DiskSnapshot {
+    let out = btop.model.DiskSnapshot {}
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if line_end > pos {
+            let (maj_s, maj_e) = next_token_in(buf, pos, line_end)
+            if maj_s < maj_e {
+                let (min_s, min_e) = next_token_in(buf, maj_e, line_end)
+                if min_s < min_e {
+                    let (name_s, name_e) = next_token_in(buf, min_e, line_end)
+                    if name_s < name_e && is_whole_disk_name(buf, name_s, name_e) {
+                        let at: u64 = name_e
+                        let sectors_read: u64 = 0
+                        let sectors_written: u64 = 0
+                        let io_ms: u64 = 0
+                        let ok: bool = true
+                        for idx in 1..=11 {
+                            let (s, e) = next_token_in(buf, at, line_end)
+                            if s >= e {
+                                ok = false
+                                break
+                            }
+                            if idx == 3 {
+                                if parse_u64_range(buf, s, e) is .Some(v) {
+                                    sectors_read = v
+                                } else {
+                                    ok = false
+                                    break
+                                }
+                            } else if idx == 7 {
+                                if parse_u64_range(buf, s, e) is .Some(v) {
+                                    sectors_written = v
+                                } else {
+                                    ok = false
+                                    break
+                                }
+                            } else if idx == 10 {
+                                if parse_u64_range(buf, s, e) is .Some(v) {
+                                    io_ms = v
+                                } else {
+                                    ok = false
+                                    break
+                                }
+                            }
+                            at = e
+                        }
+                        if ok {
+                            let name = bytes_slice_str(buf, name_s, name_e)
+                            let has_prev = st.prev.contains(name)
+                            let prev = st.prev.get_cloned(name) ?? DiskPrev {}
+                            let read_bps: u64 = if has_prev && dt_ns > 0 {
+                                let delta_sectors = sectors_read.saturating_sub(prev.sectors_read)
+                                rate_per_sec(delta_sectors.saturating_mul(512), dt_ns)
+                            } else {
+                                0
+                            }
+                            let write_bps: u64 = if has_prev && dt_ns > 0 {
+                                let delta_sectors = sectors_written.saturating_sub(prev.sectors_written)
+                                rate_per_sec(delta_sectors.saturating_mul(512), dt_ns)
+                            } else {
+                                0
+                            }
+                            let busy_permille: u16 = if has_prev && dt_ns >= 1_000_000 {
+                                let dt_ms = dt_ns / 1_000_000
+                                let delta_io = io_ms.saturating_sub(prev.io_ms)
+                                clamp_permille(delta_io.saturating_mul(1000) / dt_ms)
+                            } else {
+                                0
+                            }
+                            st.prev.insert(name.clone(), DiskPrev {
+                                sectors_read
+                                sectors_written
+                                io_ms
+                            })
+                            out.devices.push(btop.model.DiskDevSample {
+                                name
+                                read_bps
+                                write_bps
+                                read_total_bytes: sectors_read.saturating_mul(512)
+                                write_total_bytes: sectors_written.saturating_mul(512)
+                                busy_permille
+                            })
+                            out.total_read_bps = out.total_read_bps.saturating_add(read_bps)
+                            out.total_write_bps = out.total_write_bps.saturating_add(write_bps)
+                        }
+                    }
+                }
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    out
+}
+
+@derive(Copy)
+pub struct NetPrev {
+    pub rx_bytes: u64 = 0
+    pub tx_bytes: u64 = 0
+}
+
+pub struct NetState {
+    pub prev: Map<str, NetPrev>
+}
+
+pub fn NetState.new() -> NetState {
+    NetState { prev: Map.new() }
+}
+
+/// Parses `/proc/net/dev` into interface throughput samples; loopback is excluded from totals.
+pub fn NetState.sample(mut st: NetState, buf: [u8], dt_ns: u64) -> btop.model.NetSnapshot {
+    let out = btop.model.NetSnapshot {}
+    let len = buf.len()
+    let pos: u64 = 0
+    while pos < len {
+        let nl = find_newline(buf, pos)
+        let line_end = nl
+        if line_end > pos {
+            let colon = std.bytes.find_byte(buf, pos, line_end, ':')
+            if colon < line_end {
+                let ns = pos
+                let ns2: u64 = ns
+                while ns2 < colon && is_ws(buf[ns2]) {
+                    ns2 += 1
+                }
+                let ne: u64 = colon
+                while ne > ns2 && is_ws(buf[ne - 1]) {
+                    ne -= 1
+                }
+                if ns2 < ne {
+                    let at: u64 = colon + 1
+                    let rx: u64 = 0
+                    let tx: u64 = 0
+                    let have_rx: bool = false
+                    let have_tx: bool = false
+                    let ok: bool = true
+                    for idx in 0..16 {
+                        let (s, e) = next_token_in(buf, at, line_end)
+                        if s >= e {
+                            break
+                        }
+                        if idx == 0 {
+                            if parse_u64_range(buf, s, e) is .Some(v) {
+                                rx = v
+                                have_rx = true
+                            } else {
+                                ok = false
+                                break
+                            }
+                        } else if idx == 8 {
+                            if parse_u64_range(buf, s, e) is .Some(v) {
+                                tx = v
+                                have_tx = true
+                            } else {
+                                ok = false
+                                break
+                            }
+                        }
+                        at = e
+                    }
+                    if ok && have_rx && have_tx {
+                        let name = bytes_slice_str(buf, ns2, ne)
+                        let is_lo = eq_at(buf, ns2, ne, "lo")
+                        let has_prev = st.prev.contains(name)
+                        let prev = st.prev.get_cloned(name) ?? NetPrev {}
+                        let rx_bps: u64 = if has_prev && dt_ns > 0 {
+                            rate_per_sec(rx.saturating_sub(prev.rx_bytes), dt_ns)
+                        } else {
+                            0
+                        }
+                        let tx_bps: u64 = if has_prev && dt_ns > 0 {
+                            rate_per_sec(tx.saturating_sub(prev.tx_bytes), dt_ns)
+                        } else {
+                            0
+                        }
+                        st.prev.insert(name.clone(), NetPrev { rx_bytes: rx, tx_bytes: tx })
+                        out.interfaces.push(btop.model.NetIfSample {
+                            name
+                            rx_bps
+                            tx_bps
+                            rx_total_bytes: rx
+                            tx_total_bytes: tx
+                            is_up: false
+                        })
+                        if !is_lo {
+                            out.total_rx_bps = out.total_rx_bps.saturating_add(rx_bps)
+                            out.total_tx_bps = out.total_tx_bps.saturating_add(tx_bps)
+                        }
+                    }
+                }
+            }
+        }
+        if nl >= len {
+            pos = len
+        } else {
+            pos = nl + 1
+        }
+    }
+    out
+}
+
+/// Returns whether the hex flags token in `/sys/class/net/<iface>/flags` has IFF_UP set.
+pub fn parse_iface_flags(buf: [u8]) -> bool {
+    let (s, e) = next_token(buf, 0)
+    if s >= e {
+        return false
+    }
+    if parse_hex_u64_range(buf, s, e) is .Some(v) {
+        (v & 1) != 0
+    } else {
+        false
+    }
+}
+
+/// Reads interface up state from sysfs using a reused scratch buffer.
+priv fn read_iface_up(name: str, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let path: str = "/sys/class/net/$name/flags"
+    if read_path_into(path, mut buf) {
+        parse_iface_flags(buf.view_of())
+    } else {
+        false
+    }
+}
