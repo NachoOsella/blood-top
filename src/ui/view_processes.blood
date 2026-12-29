@@ -75,20 +75,31 @@ priv fn ui_process_filter_bar(
     pal: Palette,
 ) {
     let focused = st.search_focused;
-    let shown = st.visible_indices.len();
     let total = ui_total_procs(st);
-    let count_txt = "Showing ${shown} / ${total}"
+    let shown = if st.group_mode { st.groups.len() } else { st.visible_indices.len() }
+    let count_txt = if st.group_mode && v.width() >= 104 {
+        let matched: u64 = 0
+        for gi in 0..st.groups.len() {
+            matched += st.groups[gi].member_indices.len()
+        }
+        "${shown} apps · ${matched} / ${total}"
+    } else if st.group_mode {
+        "${shown} apps"
+    } else {
+        "Showing ${shown} / ${total}"
+    }
     if v.width() < 96 && (st.sort_col == .Threads || st.sort_col == .User) {
         count_txt.push(if st.sort_col == .Threads { " · Thr" } else { " · User" })
         count_txt.push(if st.sort_desc { " ▼" } else { " ▲" })
     }
 
+    let group_on = st.group_mode
     let tree_on = st.tree_mode;
     let user_on = st.user_only;
     let kernel_on = st.show_kernel;
     v.row_keyed("filter_bar", width: .Fill, height: .fixed(1), gap: 1) { v =>
         if focused {
-            let width = ui_sub_sat(v.width().to_u64(), count_txt.len() + 31)
+            let width = ui_sub_sat(v.width().to_u64(), count_txt.len() + 39)
             editor_input(mut v, "proc_search", st.search_input, "Search name, PID, user or command", width, pal)
         } else {
             let query = st.search_input.text()
@@ -99,6 +110,7 @@ priv fn ui_process_filter_bar(
                     dim: query.is_empty() && pal.quiet.is_default())
             }
         }
+        ui_filter_chip(mut v, "chip_group", "Group", group_on, btop.model.Msg.ToggleGroup, pal)
         ui_filter_chip(mut v, "chip_tree", "Tree", tree_on, btop.model.Msg.ToggleTree, pal)
         ui_filter_chip(mut v, "chip_user", "Mine", user_on, btop.model.Msg.ToggleUserOnly, pal)
         ui_filter_chip(mut v, "chip_kernel", "Kernel", kernel_on, btop.model.Msg.ToggleKernel, pal)
@@ -172,6 +184,8 @@ priv fn ui_process_row(
     row_index: u64,
     selected: bool,
     tree_mode: bool,
+    in_group: bool,
+    last_in_group: bool,
     show_extra: bool,
     pal: Palette,
 ) {
@@ -195,7 +209,10 @@ priv fn ui_process_row(
             v.on_click(btop.model.Msg.SelectProcPid(proc.pid))
             v.row_keyed("name_cell", width: .Fill, height: .fixed(1), gap: 0, clip: true) { v =>
                 v.text(if selected { "▸ " } else { "  " }, foreground: row_fg, bold: selected, reverse: reverse)
-                if tree_mode {
+                if in_group {
+                    let gprefix = if last_in_group { "  └─ " } else { "  ├─ " }
+                    v.text(gprefix, height: .fixed(1), foreground: prefix_fg, reverse: reverse)
+                } else if tree_mode {
                     let prefix = ui_tree_prefix(proc);
                     if prefix.len() > 0u64 {
                         v.text(prefix, height: .fixed(1), foreground: prefix_fg, reverse: reverse)
@@ -215,6 +232,51 @@ priv fn ui_process_row(
     }
 }
 
+priv fn ui_group_row(
+    mut v: tui.View<btop.model.Msg>,
+    group: btop.model.ProcGroup,
+    group_index: u64,
+    row_index: u64,
+    selected: bool,
+    show_extra: bool,
+    pal: Palette,
+) {
+    let reverse = selected && pal.selected.is_default()
+    let row_fg = if selected { pal.selection_fg } else { pal.title }
+    let meta_fg = if selected { pal.selection_fg } else { pal.accent }
+    let state_fg = if selected { pal.selection_fg } else { ui_proc_status_color(group.state, pal) }
+    let cpu_pm: u16 = if group.cpu_permille > 1000u32 { 1000u16 } else { group.cpu_permille.to_u16() }
+    let cpu_fg = if selected { pal.selection_fg }
+        else if cpu_pm < 100 { pal.title }
+        else { usage_color(cpu_pm, pal) }
+    let arrow = if group.expanded { "▾ " } else { "▸ " }
+    let count_suffix = " (${group.count})"
+    let pid_txt = "${group.count}x"
+    let cpu_txt = btop.util.fmt_permille(group.cpu_permille)
+    let mem_txt = btop.util.fmt_kib(group.rss_kib)
+    let threads_txt = fmt_u32(group.threads)
+    let state_txt = ui_proc_status_text(group.state)
+    v.indexed(row_index) { v =>
+        v.row_keyed("tg", width: .Fill, height: .fixed(1), gap: 1, selected: selected) { v =>
+            v.on_click(btop.model.Msg.SelectGroup(group_index))
+            v.row_keyed("gname_cell", width: .Fill, height: .fixed(1), gap: 0, clip: true) { v =>
+                v.text(if selected { "▸ " } else { "  " }, foreground: meta_fg, bold: true, reverse: reverse)
+                v.text(arrow, foreground: meta_fg, bold: true, reverse: reverse)
+                v.text_untrusted(group.label, width: .Hug, height: .fixed(1), cut: .Right, foreground: row_fg, bold: true, reverse: reverse)
+                v.text(count_suffix, width: .Fill, height: .fixed(1), cut: .Right, foreground: meta_fg, bold: selected, reverse: reverse)
+            }
+            v.text(state_txt, width: .fixed(PROC_STATUS_W), height: .fixed(1), foreground: state_fg, bold: true, reverse: reverse)
+            v.text(cpu_txt, width: .fixed(PROC_CPU_W), height: .fixed(1), align: .End, cut: .Right, foreground: cpu_fg, bold: true, reverse: reverse)
+            v.text(mem_txt, width: .fixed(PROC_MEM_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: true, reverse: reverse)
+            if show_extra {
+                v.text(threads_txt, width: .fixed(PROC_THREADS_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: true, reverse: reverse)
+                v.text_untrusted(group.user, width: .fixed(PROC_USER_W), height: .fixed(1), cut: .Right, foreground: if selected { row_fg } else { pal.quiet }, bold: selected, reverse: reverse)
+            }
+            v.text(pid_txt, width: .fixed(PROC_PID_W), height: .fixed(1), align: .End, cut: .Right, foreground: meta_fg, bold: true, reverse: reverse)
+        }
+    }
+}
+
 priv fn ui_draw_processes(
     mut v: tui.View<btop.model.Msg>,
     st: btop.model.AppState,
@@ -227,7 +289,7 @@ priv fn ui_draw_processes(
         ui_process_filter_bar(mut v, st, pal)
         ui_process_header(mut v, st.sort_col, st.sort_desc, show_extra, pal)
         v.col_keyed("proc_body", width: .Fill, height: .Fill, clip: true) { v =>
-            let row_count = st.visible_indices.len();
+            let row_count = st.visible_rows.len();
             let table = st.table
             table.clamp(row_count, view_rows)
             let (start, end) = table.visible_bounds(row_count, view_rows);
@@ -235,20 +297,44 @@ priv fn ui_draw_processes(
                 ui_process_empty(mut v, pal)
             } else {
                 for i in start..end {
-                    let pidx = st.visible_indices[i];
-                    if pidx < st.snapshot.procs.len() {
-                        let selected = i == st.table.selected;
-                        ui_process_row(mut v, st.snapshot.procs[pidx], i, selected, st.tree_mode, show_extra, pal)
+                    let selected = i == table.selected
+                    match st.visible_rows[i] {
+                        .Group { group_index } => {
+                            if group_index < st.groups.len() {
+                                ui_group_row(mut v, st.groups[group_index], group_index, i, selected, show_extra, pal)
+                            }
+                        },
+                        .Proc { index, in_group, last_in_group } => {
+                            if index < st.snapshot.procs.len() {
+                                ui_process_row(mut v, st.snapshot.procs[index], i, selected, st.tree_mode, in_group, last_in_group, show_extra, pal)
+                            }
+                        },
                     }
                 }
             }
         }
         v.row_keyed("command", width: .Fill, height: .fixed(1), gap: 2, background: pal.sunken) { v =>
-            v.text("CMD", foreground: pal.accent, bold: true)
-            if btop.app.selected_proc_index(st) is .Some(idx) {
-                let proc = st.snapshot.procs[idx]
-                v.text_untrusted(if proc.cmdline.is_empty() { proc.name } else { proc.cmdline },
-                    width: .Fill, height: .fixed(1), foreground: pal.text, cut: .Right)
+            match btop.app.selected_visible_row(st) {
+                .Some(.Group { group_index }) => {
+                    v.text("GROUP", foreground: pal.accent, bold: true)
+                    if group_index < st.groups.len() {
+                        let g = st.groups[group_index]
+                        let cpu_s = btop.util.fmt_permille(g.cpu_permille)
+                        let mem_s = btop.util.fmt_kib(g.rss_kib)
+                        let verb = if g.expanded { "collapse" } else { "expand" }
+                        let summary = "${g.label} (${g.count} procs) · CPU $cpu_s · Mem $mem_s · Enter/←→ $verb · x end group"
+                        v.text_untrusted(summary, width: .Fill, height: .fixed(1), foreground: pal.text, cut: .Right)
+                    }
+                },
+                .Some(.Proc { index, .. }) => {
+                    v.text("CMD", foreground: pal.accent, bold: true)
+                    let proc = st.snapshot.procs[index]
+                    v.text_untrusted(if proc.cmdline.is_empty() { proc.name } else { proc.cmdline },
+                        width: .Fill, height: .fixed(1), foreground: pal.text, cut: .Right)
+                },
+                .None => {
+                    v.text("CMD", foreground: pal.accent, bold: true)
+                },
             }
         }
     }
@@ -396,6 +482,38 @@ priv fn ui_confirm_modal(
     }
 }
 
+priv fn ui_confirm_group_modal(
+    mut v: tui.View<btop.model.Msg>,
+    st: btop.model.AppState,
+    group_index: u64,
+    force: bool,
+) {
+    let title = if force { "Force Kill Group" } else { "End Process Group" }
+    let pal = v.theme()
+    tui.kit.modal(mut v, "confirm_group_modal", title, width: .fixed(60), height: .fixed(11), padding: .x(2)) { v =>
+        v.on_backdrop_click(btop.model.Msg.CloseModal)
+        if group_index < st.groups.len() {
+            let g = st.groups[group_index]
+            v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+                v.text_untrusted(g.label, width: .Fill, foreground: pal.title.foreground, bold: true)
+                v.text("${g.count} processes", foreground: pal.quiet.foreground)
+            }
+            v.spacer(.Fill, .fixed(1))
+            let sig_name = if force { "SIGKILL" } else { "SIGTERM" }
+            let prompt = "Send $sig_name to all ${g.count} processes in '${g.label}'?"
+            v.text_untrusted(prompt, width: .Fill, wrap: true, foreground: pal.text.foreground)
+            v.spacer(.Fill, .Fill)
+            v.row(width: .Fill, height: .fixed(1), gap: 2, justify: .End) { v =>
+                dialog_action(mut v, "cancel", "[Esc Cancel]", .CloseModal, pal.text.foreground, false)
+                dialog_action(mut v, "confirm", " Enter $title ", .ConfirmSignal, pal.danger.foreground, true)
+            }
+        } else {
+            v.text("Group is no longer active.", foreground: pal.quiet.foreground)
+            dialog_action(mut v, "close", "[Esc Close]", .CloseModal, pal.text.foreground, false)
+        }
+    }
+}
+
 priv fn ui_draw_modals(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
     match st.modal {
         .Colors => ui_colors_modal(mut v, st, pal)
@@ -409,5 +527,6 @@ priv fn ui_draw_modals(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState,
             }
         },
         .ConfirmSignal { pid, force, .. } => ui_confirm_modal(mut v, st, pid, force),
+        .ConfirmGroupSignal { group_index, force, .. } => ui_confirm_group_modal(mut v, st, group_index, force),
     }
 }

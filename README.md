@@ -4,7 +4,7 @@ A Linux system monitor written in [Blood](https://github.com/anomalyco/blood) 0.
 
 ## Features
 
-- **Processes (`1`)** keeps the selected PID in view across refreshes. Click a five-row summary card to open its chart, click a header to sort, or use `/` to filter by name, PID, user or command. A command preview follows the selected row. The summary hides below 22 rows. At 80×24 the table shows name, status, CPU, memory and PID.
+- **Processes (`1`)** keeps the selected PID or app group in view across refreshes. Press `g` (or click **Group**) to roll multi-process apps like browsers into one row with summed CPU %, memory, and threads — expand/collapse inline with `Enter`, `→`/`←`, or click. Click a five-row summary card to open its chart, click a header to sort, or use `/` to filter by name, PID, user or command. A command/group preview follows the selected row. The summary hides below 22 rows. At 80×24 the table shows name, status, CPU, memory and PID.
 - **Performance (`2`)** shows CPU, memory, disk, network and GPU history. The category sidebar becomes a row of buttons below 90 columns. Framed charts use Braille dots, quadrant blocks or ASCII according to terminal capabilities.
 - **System (`3`)** shows hardware and OS details, per-core load, memory, swap, temperature bars, device and interface rates, and the monitor’s own sampling and rendering times.
 - **Help (`4` or `?`)** lists keyboard and mouse actions.
@@ -65,6 +65,7 @@ BLOOD_TERM_GLYPHS=octant ./blood-top
 | `--accent COLOR` | Override the accent for this run |
 | `--config PATH` | Load and save appearance settings at this path |
 | `--no-config` | Disable config reads and writes, including when `--config` is present |
+| `-g, --group` | Start with processes grouped by application |
 | `--once` | Collect two samples (150 ms apart), print a plain-text summary, and exit |
 | `--bench-samples N` | Benchmark `N` collector samples after 3 warmups and report min/avg/max µs + RSS |
 | `-V, --version` | Print version and exit |
@@ -134,12 +135,13 @@ Omit a slot to follow the preset. Use `default` to request the terminal’s nati
 | Global | `q` / `Ctrl+C` | Quit cleanly (restores terminal state) |
 | Processes | `/` | Focus live search. `Enter` keeps the filter and `Esc` clears it |
 | Processes | `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, mouse wheel | Move selection (PID-sticky across refreshes) |
-| Processes | `Enter` | Open Process Inspector modal |
-| Processes | `x` / `Delete` | End task (`SIGTERM`, confirmation dialog) |
-| Processes | `X` | Force kill (`SIGKILL`, confirmation dialog) |
-| Processes | `p` | Pause / resume selected process (`SIGSTOP` / `SIGCONT`) |
 | Processes | `s` / `S` or `R` | Cycle sort column / flip sort direction |
-| Processes | `t` / `u` / `K` | Toggle tree view / my processes / kernel threads |
+| Processes | `g` / `t` / `u` / `K` | Group apps / tree view / my processes / kernel threads |
+| Processes | `←`/`→` or `h`/`l` | Collapse / expand selected process group (or jump from child to group) |
+| Processes | `Enter` | Open Process Inspector modal (or toggle group expand/collapse) |
+| Processes | `x` / `Delete` | End task or process group (`SIGTERM`, confirmation dialog) |
+| Processes | `X` | Force kill task or process group (`SIGKILL`, confirmation dialog) |
+| Processes | `p` | Pause / resume selected process (`SIGSTOP` / `SIGCONT`) |
 | Inspector | `Enter`, `Esc`, `q` | Close the inspector. `x`, `X` and `p` act on the inspected process |
 | Confirmation | `Enter` or `y` / `Esc` or `n` | Send the signal / cancel |
 | Performance | `↑`/`↓`, `j`/`k`, or `c`/`m`/`d`/`n`/`g` | Switch CPU / Memory / Disk / Network / GPU |

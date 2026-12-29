@@ -235,12 +235,189 @@ pub fn build_tree_order(mut st: btop.model.AppState, filtered: Vec<u64>) -> Vec<
     out
 }
 
+priv fn ascii_lower_str(s: str) -> str {
+    let bytes: [u8] = s
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        out.push_byte(ascii_lower_byte(bytes[i]))
+    }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+/// Derives a normalized grouping key and display label for a process.
+/// Uses the executable basename from `cmdline` `argv[0]` when available so
+/// browser/Electron helper processes roll up into one app group.
+pub fn proc_group_key_and_label(p: btop.model.ProcInfo) -> (str, str) {
+    let cmd = p.cmdline.trim()
+    let raw_label: str = if !cmd.is_empty() && cmd.byte(0) != '[' {
+        let cb: [u8] = cmd
+        let tok_end = cb.len()
+        for i in 0..cb.len() {
+            if is_ascii_ws(cb[i]) {
+                tok_end = i
+                break
+            }
+        }
+        let tok: view str = cmd[..tok_end]
+        let tb: [u8] = tok
+        let base_start: u64 = 0
+        for i in 0..tb.len() {
+            if tb[i] == '/' {
+                base_start = i + 1
+            }
+        }
+        let base: view str = if base_start < tb.len() { tok[base_start..] } else { tok }
+        if base.starts_with("-") && base.len() > 1 {
+            base = base[1..]
+        }
+        if base.ends_with(":") && base.len() > 1 {
+            base = base[..base.len() - 1]
+        }
+        if base.ends_with("-bin") && base.len() > 4 {
+            base = base[..base.len() - 4]
+        }
+        if base.is_empty() { p.name.trim() } else { base.to_owned() }
+    } else {
+        p.name.trim()
+    }
+    let label = if raw_label.is_empty() { p.name.clone() } else { raw_label }
+    (ascii_lower_str(label), label)
+}
+
+priv fn compare_groups(
+    a: btop.model.ProcGroup,
+    b: btop.model.ProcGroup,
+    col: btop.model.SortCol,
+    desc: bool,
+) -> std.Ordering {
+    let primary = match col {
+        .Name => case_insensitive_compare(a.label, b.label),
+        .Status => state_rank(a.state).cmp(state_rank(b.state)),
+        .Cpu => a.cpu_permille.cmp(b.cpu_permille),
+        .Memory => a.rss_kib.cmp(b.rss_kib),
+        .Threads => a.threads.cmp(b.threads),
+        .User => case_insensitive_compare(a.user, b.user),
+        .Pid => a.lead_pid.cmp(b.lead_pid),
+    }
+    let ordered = if desc { primary.reverse() } else { primary }
+    match ordered {
+        .Equal => a.lead_pid.cmp(b.lead_pid),
+        o => o,
+    }
+}
+
+/// Groups filtered process indices by executable basename and sorts groups by aggregate totals.
+pub fn build_groups(st: btop.model.AppState, filtered: Vec<u64>) -> Vec<btop.model.ProcGroup> {
+    let groups: Vec<btop.model.ProcGroup> = []
+    let key_to_idx: Map<str, u64> = Map.new()
+    for fi in 0..filtered.len() {
+        let proc_idx = filtered[fi]
+        let (key, label) = proc_group_key_and_label(st.snapshot.procs[proc_idx])
+        match key_to_idx.lookup(key) {
+            .Some(gi) => groups[gi].member_indices.push(proc_idx),
+            .None => {
+                let gi = groups.len()
+                let expanded = st.expanded_groups.contains(key)
+                key_to_idx.insert(key.clone(), gi)
+                groups.push(btop.model.ProcGroup {
+                    key,
+                    label,
+                    member_indices: [proc_idx],
+                    expanded,
+                })
+            },
+        }
+    }
+    let col = st.sort_col
+    let desc = st.sort_desc
+    for gi in 0..groups.len() {
+        sort_proc_indices(mut groups[gi].member_indices, st.snapshot.procs, col, desc)
+        let mlen = groups[gi].member_indices.len()
+        let lead = st.snapshot.procs[groups[gi].member_indices[0]]
+        let cpu_sum: u32 = 0
+        let rss_sum: u64 = 0
+        let thr_sum: u32 = 0
+        let best_state = lead.state
+        let best_rank = state_rank(best_state)
+        for mi in 0..mlen {
+            let p = st.snapshot.procs[groups[gi].member_indices[mi]]
+            cpu_sum = std.u32.saturating_add(cpu_sum, p.cpu_permille)
+            rss_sum = std.u64.saturating_add(rss_sum, p.rss_kib)
+            thr_sum = std.u32.saturating_add(thr_sum, p.threads)
+            let rk = state_rank(p.state)
+            if rk < best_rank {
+                best_rank = rk
+                best_state = p.state
+            }
+        }
+        groups[gi].count = if mlen > std.u32.MAX.to_u64() { std.u32.MAX } else { mlen.to_u32() }
+        groups[gi].cpu_permille = cpu_sum
+        groups[gi].rss_kib = rss_sum
+        groups[gi].threads = thr_sum
+        groups[gi].state = best_state
+        groups[gi].lead_pid = lead.pid
+        groups[gi].user = lead.user.clone()
+    }
+    groups.sort_by { a, b => compare_groups(a, b, col, desc) }
+    groups
+}
+
 priv fn find_visible_position(st: btop.model.AppState, pid: u32) -> Option<u64> {
     let row_count = st.visible_indices.len()
     for pos in 0..row_count {
         let proc_idx = st.visible_indices[pos]
         if st.snapshot.procs[proc_idx].pid == pid {
             return .Some(pos)
+        }
+    }
+    .None
+}
+
+priv fn find_group_row_by_key(st: btop.model.AppState, key: str) -> Option<u64> {
+    for pos in 0..st.visible_rows.len() {
+        match st.visible_rows[pos] {
+            .Group { group_index } => {
+                if group_index < st.groups.len() && st.groups[group_index].key == key {
+                    return .Some(pos)
+                }
+            },
+            .Proc { index, .. } => {
+                let (pk, _) = proc_group_key_and_label(st.snapshot.procs[index])
+                if pk == key {
+                    return .Some(pos)
+                }
+            },
+        }
+    }
+    .None
+}
+
+priv fn find_grouped_pid_row(st: btop.model.AppState, pid: u32) -> Option<u64> {
+    for pos in 0..st.visible_rows.len() {
+        match st.visible_rows[pos] {
+            .Proc { index, .. } => {
+                if st.snapshot.procs[index].pid == pid {
+                    return .Some(pos)
+                }
+            },
+            .Group { .. } => {},
+        }
+    }
+    // If collapsed, fall back to the owning group header row.
+    for pos in 0..st.visible_rows.len() {
+        if st.visible_rows[pos] is .Group { group_index } {
+            if group_index < st.groups.len() {
+                for mi in 0..st.groups[group_index].member_indices.len() {
+                    let idx = st.groups[group_index].member_indices[mi]
+                    if st.snapshot.procs[idx].pid == pid {
+                        return .Some(pos)
+                    }
+                }
+            }
         }
     }
     .None
@@ -265,9 +442,10 @@ priv fn clamp_table_selection(mut st: btop.model.AppState, row_count: u64) {
 }
 
 pub fn sync_selected_pid_from_row(mut st: btop.model.AppState) {
-    let row_count = st.visible_indices.len()
+    let row_count = st.visible_rows.len()
     if row_count == 0 {
         st.selected_pid = .None
+        st.selected_group_key = .None
         return
     }
     let selected = if st.table.selected >= row_count {
@@ -275,17 +453,52 @@ pub fn sync_selected_pid_from_row(mut st: btop.model.AppState) {
     } else {
         st.table.selected
     }
-    let proc_idx = st.visible_indices[selected]
-    st.selected_pid = .Some(st.snapshot.procs[proc_idx].pid)
+    match st.visible_rows[selected] {
+        .Group { group_index } => {
+            if group_index < st.groups.len() {
+                st.selected_group_key = .Some(st.groups[group_index].key.clone())
+                st.selected_pid = .None
+            } else {
+                st.selected_group_key = .None
+                st.selected_pid = .None
+            }
+        },
+        .Proc { index, .. } => {
+            st.selected_group_key = .None
+            st.selected_pid = .Some(st.snapshot.procs[index].pid)
+        },
+    }
 }
 
-/// Keeps selection on the same PID across rebuilds, clamping when it disappears.
+/// Keeps selection on the same group or PID across rebuilds, clamping when it disappears.
 pub fn apply_selection_sync(mut st: btop.model.AppState) {
-    let row_count = st.visible_indices.len()
+    let row_count = st.visible_rows.len()
     if row_count == 0 {
         st.table.selected = 0
         st.table.offset = 0
         st.selected_pid = .None
+        st.selected_group_key = .None
+        return
+    }
+    if st.group_mode {
+        if st.selected_group_key.clone() is .Some(key) {
+            if find_group_row_by_key(st, key) is .Some(pos) {
+                st.table.selected = pos
+                clamp_table_selection(mut st, row_count)
+                sync_selected_pid_from_row(mut st)
+                return
+            }
+        }
+        if st.selected_pid is .Some(pid) {
+            if find_grouped_pid_row(st, pid) is .Some(pos) {
+                st.table.selected = pos
+                clamp_table_selection(mut st, row_count)
+                sync_selected_pid_from_row(mut st)
+                return
+            }
+        }
+        clamp_table_selection(mut st, row_count)
+        sync_selected_pid_from_row(mut st)
         return
     }
     let sticky = st.selected_pid
@@ -309,14 +522,20 @@ pub fn apply_selection_sync(mut st: btop.model.AppState) {
 
 /// Selects a PID in the visible rows, updating the table selection if present.
 pub fn select_pid_in_visible(mut st: btop.model.AppState, pid: u32) {
+    st.selected_group_key = .None
     st.selected_pid = .Some(pid)
-    let row_count = st.visible_indices.len()
+    let row_count = st.visible_rows.len()
     if row_count == 0 {
         st.table.selected = 0
         st.table.offset = 0
         return
     }
-    match find_visible_position(st, pid) {
+    let found = if st.group_mode {
+        find_grouped_pid_row(st, pid)
+    } else {
+        find_visible_position(st, pid)
+    }
+    match found {
         .Some(pos) => {
             st.table.selected = pos
             clamp_table_selection(mut st, row_count)
@@ -325,4 +544,13 @@ pub fn select_pid_in_visible(mut st: btop.model.AppState, pid: u32) {
             clamp_table_selection(mut st, row_count)
         },
     }
+}
+
+priv fn find_group_pos(st: btop.model.AppState, group_index: u64) -> Option<u64> {
+    for pos in 0..st.visible_rows.len() {
+        if st.visible_rows[pos] is .Group { group_index: gi } && gi == group_index {
+            return .Some(pos)
+        }
+    }
+    .None
 }

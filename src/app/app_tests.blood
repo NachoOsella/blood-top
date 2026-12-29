@@ -1068,3 +1068,135 @@ test "colors previews typed values, validates, cancels, applies and queues save"
     color_press(mut st, terminal.KEY_ESCAPE)
     assert st.modal is .None
 }
+
+priv fn make_group_proc(
+    pid: u32,
+    ppid: u32,
+    name: str,
+    cmdline: str,
+    cpu: u32,
+    rss_kib: u64,
+    threads: u32,
+    state: btop.model.ProcState,
+) -> btop.model.ProcInfo {
+    btop.model.ProcInfo {
+        pid,
+        ppid,
+        uid: 1000,
+        user: "nacho",
+        name: name.clone(),
+        cmdline: cmdline.clone(),
+        state,
+        cpu_permille: cpu,
+        rss_kib,
+        threads,
+    }
+}
+
+test "proc_group_key_and_label normalizes paths, login shells, -bin, and kernel threads" {
+    let p1 = make_group_proc(1, 0, "helium", "/usr/bin/helium --type=renderer", 10, 100, 1, .Running)
+    let (k1, l1) = proc_group_key_and_label(p1)
+    assert k1 == "helium" && l1 == "helium"
+    let p2 = make_group_proc(2, 0, "firefox-bin", "/opt/firefox/firefox-bin --contentproc", 10, 100, 1, .Sleeping)
+    let (k2, l2) = proc_group_key_and_label(p2)
+    assert k2 == "firefox" && l2 == "firefox"
+    let p3 = make_group_proc(3, 0, "zsh", "-zsh", 1, 10, 1, .Sleeping)
+    let (k3, l3) = proc_group_key_and_label(p3)
+    assert k3 == "zsh" && l3 == "zsh"
+    let p4 = make_group_proc(4, 0, "kworker/0:1", "[kworker/0:1]", 0, 0, 1, .Idle)
+    let (k4, l4) = proc_group_key_and_label(p4)
+    assert k4 == "kworker/0:1" && l4 == "kworker/0:1"
+    let p5 = make_group_proc(5, 0, "Helium", "/usr/bin/Helium --type=gpu", 5, 50, 1, .Sleeping)
+    let (k5, _) = proc_group_key_and_label(p5)
+    assert k5 == k1
+}
+
+test "group mode aggregates totals, sorts by group totals, expands/collapses, and signals group" {
+    let opts = parse_cli_args(["--group"])
+    assert opts.group_mode
+    let opts_short = parse_cli_args(["-g"])
+    assert opts_short.group_mode
+
+    let st = new_state(1000, opts)
+    let snap = btop.model.SystemSnapshot.empty()
+    snap.procs.push(make_group_proc(10, 1, "helium", "/usr/bin/helium --type=renderer", 120, 300, 4, .Sleeping))
+    snap.procs.push(make_group_proc(11, 10, "helium-gpu", "/usr/bin/helium --type=gpu", 80, 200, 3, .Running))
+    snap.procs.push(make_group_proc(12, 10, "helium-net", "/usr/bin/helium --type=util", 50, 100, 2, .Sleeping))
+    snap.procs.push(make_group_proc(20, 1, "solo", "/usr/bin/solo --run", 150, 400, 5, .Sleeping))
+    apply_snapshot(mut st, move snap)
+
+    // 2 groups: helium (3 procs, cpu=250, rss=600, thr=9, Running) and solo (1 proc, unwrapped).
+    assert st.groups.len() == 2
+    assert current_process_rows(st) == 2
+    assert st.visible_rows[0] is .Group { group_index: 0 }
+    assert st.groups[0].label == "helium"
+    assert st.groups[0].count == 3
+    assert st.groups[0].cpu_permille == 250
+    assert st.groups[0].rss_kib == 600
+    assert st.groups[0].threads == 9
+    assert st.groups[0].state == .Running
+    assert st.visible_rows[1] is .Proc { index: 3, in_group: false, last_in_group: false }
+
+    // Expanding via Right arrow exposes all 3 members indented below the group header.
+    let _ = handle_event(mut st, press(terminal.KEY_RIGHT), b"", 14)
+    assert current_process_rows(st) == 5
+    assert st.visible_rows[1] is .Proc { in_group: true, last_in_group: false, .. }
+    assert st.visible_rows[3] is .Proc { in_group: true, last_in_group: true, .. }
+
+    // Moving to a child and pressing Left jumps back to the owning group header.
+    let _ = handle_event(mut st, press(terminal.KEY_DOWN), b"", 14)
+    assert st.table.selected == 1
+    assert st.selected_pid == .Some(10)
+    let _ = handle_event(mut st, press(terminal.KEY_LEFT), b"", 14)
+    assert st.table.selected == 0
+    assert st.selected_group_key == .Some("helium")
+
+    // Pressing Left on an expanded group collapses it; sticky group selection survives refreshes.
+    let _ = handle_event(mut st, press(terminal.KEY_LEFT), b"", 14)
+    assert current_process_rows(st) == 2
+    let snap2 = btop.model.SystemSnapshot.empty()
+    snap2.procs.push(make_group_proc(20, 1, "solo", "/usr/bin/solo --run", 900, 400, 5, .Running))
+    snap2.procs.push(make_group_proc(10, 1, "helium", "/usr/bin/helium --type=renderer", 100, 300, 4, .Sleeping))
+    snap2.procs.push(make_group_proc(11, 10, "helium-gpu", "/usr/bin/helium --type=gpu", 80, 200, 3, .Sleeping))
+    apply_snapshot(mut st, move snap2)
+    assert st.table.selected == 1
+    assert st.selected_group_key == .Some("helium")
+
+    // RequestEndGroup + ConfirmSignal queues all member PIDs.
+    let _ = handle_event(mut st, press('x'), b"", 14)
+    assert st.modal is .ConfirmGroupSignal { group_index: 1, force: false, .. }
+    let _ = handle_event(mut st, press('y'), b"", 14)
+    assert st.modal is .None
+    match st.pending_signal {
+        .Some(ps) => {
+            assert ps.pids.len() == 2
+            assert ps.group_label == "helium"
+            assert ps.sig == std.os.SIGTERM
+        },
+        .None => assert false,
+    }
+
+    // Toggling Tree exits Group mode cleanly.
+    let _ = update_msg(mut st, .ToggleTree)
+    assert st.tree_mode && !st.group_mode
+    assert st.groups.len() == 0
+    assert current_process_rows(st) == 3
+}
+
+test "SelectGroup selects first then toggles expand on second click" {
+    let st = new_state(1000, btop.model.CliOptions { group_mode: true })
+    let snap = btop.model.SystemSnapshot.empty()
+    snap.procs.push(make_group_proc(1, 0, "alpha", "/usr/bin/alpha", 200, 100, 1, .Sleeping))
+    snap.procs.push(make_group_proc(2, 1, "alpha", "/usr/bin/alpha --child", 100, 100, 1, .Sleeping))
+    snap.procs.push(make_group_proc(3, 0, "beta", "/usr/bin/beta", 50, 50, 1, .Sleeping))
+    snap.procs.push(make_group_proc(4, 3, "beta", "/usr/bin/beta --child", 50, 50, 1, .Sleeping))
+    apply_snapshot(mut st, move snap)
+    assert st.table.selected == 0
+    let _ = update_msg(mut st, .SelectGroup(1))
+    assert st.table.selected == 1 && st.selected_group_key == .Some("beta")
+    assert current_process_rows(st) == 2
+    let _ = update_msg(mut st, .SelectGroup(1))
+    assert current_process_rows(st) == 4
+    let _ = update_msg(mut st, .SelectGroup(1))
+    assert current_process_rows(st) == 2
+}

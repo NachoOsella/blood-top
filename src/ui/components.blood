@@ -229,12 +229,20 @@ priv fn ui_draw_footer(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState)
             [hint("↑↓", "Select"), hint("←→", "Cycle"), hint("e", "Edit"), hint("d", "Inherit"), hint("s", "Save"), hint("Esc", "Close")]
         }
         .Inspect { .. } => [hint("p", "Pause/Resume"), hint("x", "End"), hint("X", "Kill"), hint("Esc", "Close")]
-        .ConfirmSignal { .. } => [hint("Enter/y", "Confirm"), hint("Esc/n", "Cancel")]
+        .ConfirmSignal { .. } | .ConfirmGroupSignal { .. } => [hint("Enter/y", "Confirm"), hint("Esc/n", "Cancel")]
         .None => if st.search_focused {
             [hint("Type", "Filter"), hint("Enter", "Keep"), hint("Esc", "Clear")]
         } else {
             let list: Vec<tui.kit.KeyHint> = match st.tab {
-                .Processes => [hint("/", "Search"), hint("t", "Tree"), hint("s", "Sort"), hint("Enter", "Inspect")]
+                .Processes => {
+                    let p: Vec<tui.kit.KeyHint> = [hint("/", "Search"), hint("g", "Group"), hint("t", "Tree"), hint("s", "Sort")]
+                    if st.group_mode {
+                        p.push(hint("←→", "Fold"))
+                    } else {
+                        p.push(hint("Enter", "Inspect"))
+                    }
+                    p
+                }
                 .Performance => [hint("↑↓", "Category"), hint("c m d n g", "Jump")]
                 _ => [hint("1–4", "Tabs")]
             }

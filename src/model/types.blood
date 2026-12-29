@@ -330,6 +330,28 @@ pub struct Toast {
     pub expires_ns: u64 = 0
 }
 
+/// Aggregated application group (e.g. all subprocesses of a browser).
+pub struct ProcGroup {
+    pub key: str = ""
+    pub label: str = ""
+    pub lead_pid: u32 = 0
+    pub member_indices: Vec<u64> = []
+    pub count: u32 = 0
+    pub cpu_permille: u32 = 0
+    pub rss_kib: u64 = 0
+    pub threads: u32 = 0
+    pub state: ProcState = .Unknown
+    pub user: str = ""
+    pub expanded: bool = false
+}
+
+/// Entry displayed in one row of the process table.
+@derive(Copy, Eq)
+pub enum VisibleRow {
+    Proc { index: u64, in_group: bool, last_in_group: bool }
+    Group { group_index: u64 }
+}
+
 /// Active modal dialog state.
 @derive(Copy)
 pub enum ModalKind {
@@ -337,11 +359,14 @@ pub enum ModalKind {
     None
     Inspect { pid: u32 }
     ConfirmSignal { pid: u32, sig: i32, force: bool }
+    ConfirmGroupSignal { group_index: u64, sig: i32, force: bool }
 }
 
 /// Signal request queued by the reducer for the main loop to dispatch.
 pub struct PendingSignal {
     pub pid: u32
+    pub pids: Vec<u32> = []
+    pub group_label: str = ""
     pub sig: i32
     pub label: str
 }
@@ -353,6 +378,11 @@ pub enum Msg {
     SelectPerf(PerfCategory)
     ClickSort(SortCol)
     SelectProcPid(u32)
+    ToggleGroup
+    SelectGroup(u64)
+    ToggleGroupExpand(u64)
+    RequestEndGroup(u64)
+    RequestForceKillGroup(u64)
     ToggleTree
     ToggleUserOnly
     ToggleKernel
@@ -409,6 +439,7 @@ pub struct CliOptions {
     pub once: bool = false
     pub bench_samples: u64 = 0
     pub interval_ms: u64 = 1000
+    pub group_mode: bool = false
     pub theme: ThemeMode = .Terminal
     pub theme_explicit: bool = false
     pub accent: Option<tui.Color> = .None
@@ -423,6 +454,11 @@ pub struct AppState {
     pub perf_cat: PerfCategory = .Cpu
     pub sort_col: SortCol = .Cpu
     pub sort_desc: bool = true
+    pub group_mode: bool = false
+    pub expanded_groups: Set<str> = Set.new()
+    pub groups: Vec<ProcGroup> = []
+    pub visible_rows: Vec<VisibleRow> = []
+    pub selected_group_key: Option<str> = .None
     pub tree_mode: bool = false
     pub user_only: bool = false
     pub show_kernel: bool = false

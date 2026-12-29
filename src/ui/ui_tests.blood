@@ -211,8 +211,10 @@ priv fn ui_test_snapshot() -> btop.model.SystemSnapshot {
 priv fn ui_test_state(tab: btop.model.Tab, cat: btop.model.PerfCategory) -> btop.model.AppState {
     let snap = ui_test_snapshot();
     let visible: Vec<u64> = Vec.with_capacity<u64>(snap.procs.len());
+    let vrows: Vec<btop.model.VisibleRow> = Vec.with_capacity<btop.model.VisibleRow>(snap.procs.len());
     for i in 0..snap.procs.len() {
         visible.push(i);
+        vrows.push(.Proc { index: i, in_group: false, last_in_group: false });
     }
     btop.model.AppState {
         tab
@@ -225,6 +227,7 @@ priv fn ui_test_state(tab: btop.model.Tab, cat: btop.model.PerfCategory) -> btop
         table: tui.kit.TableState.new()
         selected_pid: .Some(1234u32)
         visible_indices: visible
+        visible_rows: vrows
         snapshot: snap
         history: ui_test_history()
         current_uid: 1000u32
@@ -557,6 +560,8 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
     st_search.search_input.set_text("fire");
     st_search.visible_indices.clear();
     st_search.visible_indices.push(0u64);
+    st_search.visible_rows.clear();
+    st_search.visible_rows.push(.Proc { index: 0u64, in_group: false, last_in_group: false });
     let app_search = ui_render_app(st_search, 80u16, 24u16);
     assert_frame_clean(app_search);
     assert app_search.contains("fire");
@@ -1028,4 +1033,72 @@ test "wide charts keep the newest sample right aligned and handle large byte rat
     assert chart_sample_index(ring, 300, 0) == .Some(0)
     assert chart_sample_index(ring, 300, 299) == .Some(119)
     assert chart_y(std.u64.MAX - 1, std.u64.MAX, 64) <= 1
+}
+
+test "grouped process view renders aggregated totals, expanded rows, and group confirm modal" {
+    let st = ui_test_state(.Processes, .Cpu)
+    st.theme_mode = .Terminal
+    st.snapshot.procs.push(btop.model.ProcInfo {
+        pid: 9001
+        ppid: 1
+        uid: 1000
+        user: "nacho"
+        name: "helium"
+        cmdline: "/usr/bin/helium --type=renderer"
+        state: .Running
+        cpu_permille: 220
+        rss_kib: 256 * 1024
+        threads: 12
+    })
+    st.snapshot.procs.push(btop.model.ProcInfo {
+        pid: 9002
+        ppid: 9001
+        uid: 1000
+        user: "nacho"
+        name: "helium-gpu"
+        cmdline: "/usr/bin/helium --type=gpu-process"
+        state: .Sleeping
+        cpu_permille: 130
+        rss_kib: 128 * 1024
+        threads: 6
+    })
+    st.snapshot.procs.push(btop.model.ProcInfo {
+        pid: 9003
+        ppid: 9001
+        uid: 1000
+        user: "nacho"
+        name: "helium-net"
+        cmdline: "/usr/bin/helium --type=utility"
+        state: .Sleeping
+        cpu_permille: 50
+        rss_kib: 64 * 1024
+        threads: 4
+    })
+    let _ = btop.app.update_msg(mut st, .ToggleGroup)
+    assert st.group_mode
+    // Sort by CPU descending puts the helium group (40.0%, 3 processes) at the top.
+    for size in 0..3 {
+        let (cols, rows) = ui_test_dims(size)
+        let app = ui_render_app(st, cols, rows)
+        assert_frame_clean(app)
+        assert app.contains("helium")
+        assert app.contains("(3)")
+        assert app.contains("3x")
+        assert app.contains("40.0%")
+    }
+    let _ = btop.app.update_msg(mut st, .SelectGroup(0))
+    let _ = btop.app.update_msg(mut st, .ToggleGroupExpand(0))
+    for size in 0..3 {
+        let (cols, rows) = ui_test_dims(size)
+        let app = ui_render_app(st, cols, rows)
+        assert_frame_clean(app)
+        assert app.contains("├─ ")
+        assert app.contains("└─ ")
+        assert app.contains("GROUP")
+    }
+    let _ = btop.app.update_msg(mut st, .RequestEndGroup(0))
+    let app_modal = ui_render_app(st, 80, 24)
+    assert_frame_clean(app_modal)
+    assert app_modal.contains("End Process Group")
+    assert app_modal.contains("all 3 processes")
 }

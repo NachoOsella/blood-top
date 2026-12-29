@@ -16,6 +16,11 @@ pub fn new_state(uid: u32, opts: btop.model.CliOptions) -> btop.model.AppState {
         perf_cat: .Cpu
         sort_col: .Cpu
         sort_desc: true
+        group_mode: opts.group_mode
+        expanded_groups: Set.new()
+        groups: []
+        visible_rows: []
+        selected_group_key: .None
         tree_mode: false
         user_only: false
         show_kernel: false
@@ -55,13 +60,50 @@ pub fn apply_snapshot(mut st: btop.model.AppState, move snap: btop.model.SystemS
 
 pub fn rebuild_visible(mut st: btop.model.AppState) {
     let filtered = filter_proc_indices(st)
-    if st.tree_mode {
-        let ordered = build_tree_order(mut st, filtered)
-        st.visible_indices = ordered
-    } else {
-        sort_proc_indices(mut filtered, st.snapshot.procs, st.sort_col, st.sort_desc)
+    if st.group_mode {
         reset_tree_metadata(mut st)
-        st.visible_indices = filtered
+        let groups = build_groups(st, filtered)
+        let vrows: Vec<btop.model.VisibleRow> = []
+        let vidx: Vec<u64> = []
+        for gi in 0..groups.len() {
+            let mlen = groups[gi].member_indices.len()
+            if mlen <= 1 {
+                if mlen == 1 {
+                    let idx = groups[gi].member_indices[0]
+                    vrows.push(.Proc { index: idx, in_group: false, last_in_group: false })
+                    vidx.push(idx)
+                }
+            } else {
+                vrows.push(.Group { group_index: gi })
+                vidx.push(groups[gi].member_indices[0])
+                if groups[gi].expanded {
+                    for mi in 0..mlen {
+                        let idx = groups[gi].member_indices[mi]
+                        vrows.push(.Proc { index: idx, in_group: true, last_in_group: mi + 1 == mlen })
+                        vidx.push(idx)
+                    }
+                }
+            }
+        }
+        st.groups = groups
+        st.visible_rows = vrows
+        st.visible_indices = vidx
+    } else {
+        st.groups.clear()
+        st.selected_group_key = .None
+        let ordered: Vec<u64> = if st.tree_mode {
+            build_tree_order(mut st, filtered)
+        } else {
+            sort_proc_indices(mut filtered, st.snapshot.procs, st.sort_col, st.sort_desc)
+            reset_tree_metadata(mut st)
+            filtered
+        }
+        let vrows: Vec<btop.model.VisibleRow> = []
+        for i in 0..ordered.len() {
+            vrows.push(.Proc { index: ordered[i], in_group: false, last_in_group: false })
+        }
+        st.visible_rows = vrows
+        st.visible_indices = ordered
     }
     apply_selection_sync(mut st)
 }
@@ -95,11 +137,11 @@ pub fn expire_toast(mut st: btop.model.AppState, now_ns: u64) {
 }
 
 pub fn current_process_rows(st: btop.model.AppState) -> u64 {
-    st.visible_indices.len()
+    st.visible_rows.len()
 }
 
-pub fn selected_proc_index(st: btop.model.AppState) -> Option<u64> {
-    let row_count = st.visible_indices.len()
+pub fn selected_visible_row(st: btop.model.AppState) -> Option<btop.model.VisibleRow> {
+    let row_count = st.visible_rows.len()
     if row_count == 0 {
         return .None
     }
@@ -108,7 +150,14 @@ pub fn selected_proc_index(st: btop.model.AppState) -> Option<u64> {
     } else {
         row_count - 1
     }
-    .Some(st.visible_indices[selected])
+    .Some(st.visible_rows[selected])
+}
+
+pub fn selected_proc_index(st: btop.model.AppState) -> Option<u64> {
+    match selected_visible_row(st) {
+        .Some(.Proc { index, .. }) => .Some(index),
+        _ => .None,
+    }
 }
 
 priv fn selected_row_pid(st: btop.model.AppState) -> Option<u32> {
@@ -173,6 +222,7 @@ priv fn slower_refresh_ms(ms: u64) -> u64 {
 priv fn modal_is_confirm(st: btop.model.AppState) -> bool {
     match st.modal {
         .ConfirmSignal { .. } => true,
+        .ConfirmGroupSignal { .. } => true,
         _ => false,
     }
 }
@@ -184,11 +234,53 @@ priv fn modal_inspect_pid(st: btop.model.AppState) -> Option<u32> {
     }
 }
 
-priv fn confirm_signal_parts(st: btop.model.AppState) -> Option<(u32, i32, bool)> {
-    match st.modal {
-        .ConfirmSignal { pid, sig, force } => .Some((pid, sig, force)),
-        _ => .None,
+priv fn toggle_group_key(mut st: btop.model.AppState, key: str) {
+    if st.expanded_groups.contains(key) {
+        let _ = st.expanded_groups.remove(key)
+    } else {
+        let _ = st.expanded_groups.insert(key.clone())
     }
+}
+
+priv fn set_group_expanded(mut st: btop.model.AppState, group_index: u64, expand: bool) -> bool {
+    if group_index >= st.groups.len() {
+        return false
+    }
+    let key = st.groups[group_index].key.clone()
+    let is_open = st.expanded_groups.contains(key)
+    if expand && !is_open {
+        let _ = st.expanded_groups.insert(key.clone())
+        st.selected_group_key = .Some(key)
+        st.selected_pid = .None
+        rebuild_visible(mut st)
+        true
+    } else if !expand && is_open {
+        let _ = st.expanded_groups.remove(key)
+        st.selected_group_key = .Some(key)
+        st.selected_pid = .None
+        rebuild_visible(mut st)
+        true
+    } else {
+        false
+    }
+}
+
+priv fn jump_to_parent_group(mut st: btop.model.AppState, view_rows: u64) -> bool {
+    let row_count = st.visible_rows.len()
+    if row_count == 0 {
+        return false
+    }
+    let cur = if st.table.selected < row_count { st.table.selected } else { row_count - 1 }
+    let i = cur
+    while i > 0 {
+        i -= 1
+        if st.visible_rows[i] is .Group { .. } {
+            st.table.select(i, row_count, view_rows)
+            sync_selected_pid_from_row(mut st)
+            return true
+        }
+    }
+    false
 }
 
 pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Action {
@@ -217,8 +309,64 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
             select_pid_in_visible(mut st, pid)
             .Redraw
         },
+        .ToggleGroup => {
+            st.group_mode = !st.group_mode
+            if st.group_mode {
+                st.tree_mode = false
+            }
+            rebuild_visible(mut st)
+            .Redraw
+        },
+        .SelectGroup(gi) => {
+            if gi < st.groups.len() {
+                let key = st.groups[gi].key.clone()
+                let already = match find_group_pos(st, gi) {
+                    .Some(pos) => pos == st.table.selected && st.selected_group_key is .Some(_),
+                    .None => false,
+                }
+                if already {
+                    toggle_group_key(mut st, key)
+                    st.selected_group_key = .Some(key)
+                    st.selected_pid = .None
+                    rebuild_visible(mut st)
+                } else {
+                    st.selected_group_key = .Some(key)
+                    st.selected_pid = .None
+                    if find_group_pos(st, gi) is .Some(pos) {
+                        st.table.selected = pos
+                        clamp_table_selection(mut st, st.visible_rows.len())
+                    }
+                }
+            }
+            .Redraw
+        },
+        .ToggleGroupExpand(gi) => {
+            if gi < st.groups.len() {
+                let key = st.groups[gi].key.clone()
+                toggle_group_key(mut st, key)
+                st.selected_group_key = .Some(key)
+                st.selected_pid = .None
+                rebuild_visible(mut st)
+            }
+            .Redraw
+        },
+        .RequestEndGroup(gi) => {
+            if gi < st.groups.len() {
+                st.modal = .ConfirmGroupSignal { group_index: gi, sig: std.os.SIGTERM, force: false }
+            }
+            .Redraw
+        },
+        .RequestForceKillGroup(gi) => {
+            if gi < st.groups.len() {
+                st.modal = .ConfirmGroupSignal { group_index: gi, sig: std.sys.SIGKILL, force: true }
+            }
+            .Redraw
+        },
         .ToggleTree => {
             st.tree_mode = !st.tree_mode
+            if st.tree_mode {
+                st.group_mode = false
+            }
             rebuild_visible(mut st)
             .Redraw
         },
@@ -331,9 +479,8 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
             .Redraw
         },
         .ConfirmSignal => {
-            match confirm_signal_parts(st) {
-                .Some(parts) => {
-                    let (pid, sig, force) = parts
+            match st.modal {
+                .ConfirmSignal { pid, sig, force } => {
                     st.pending_signal = .Some(btop.model.PendingSignal {
                         pid,
                         sig,
@@ -342,7 +489,30 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
                     st.modal = .None
                     st.needs_sample = true
                 },
-                .None => {},
+                .ConfirmGroupSignal { group_index, sig, force } => {
+                    if group_index < st.groups.len() {
+                        let pids: Vec<u32> = []
+                        let mlen = st.groups[group_index].member_indices.len()
+                        for mi in 0..mlen {
+                            let idx = st.groups[group_index].member_indices[mi]
+                            if idx < st.snapshot.procs.len() {
+                                pids.push(st.snapshot.procs[idx].pid)
+                            }
+                        }
+                        if pids.len() > 0 {
+                            st.pending_signal = .Some(btop.model.PendingSignal {
+                                pid: st.groups[group_index].lead_pid,
+                                pids,
+                                group_label: st.groups[group_index].label.clone(),
+                                sig,
+                                label: if force { "SIGKILL" } else { "SIGTERM" },
+                            })
+                            st.needs_sample = true
+                        }
+                    }
+                    st.modal = .None
+                },
+                _ => {},
             }
             .Redraw
         },
@@ -415,6 +585,8 @@ pub fn parse_cli_args(args: Vec<str>) -> btop.model.CliOptions {
             opts.show_version = true
         } else if arg == "--once" {
             opts.once = true
+        } else if arg == "--group" || arg == "-g" {
+            opts.group_mode = true
         } else if arg == "--bench-samples" {
             if i + 1 < args.len() {
                 let next = args[i + 1]
@@ -565,7 +737,7 @@ priv fn nav_move(
     delta: i64,
     view_rows: u64,
 ) -> tui.Action {
-    let rows = st.visible_indices.len()
+    let rows = st.visible_rows.len()
     let _ = st.table.move_by(delta, rows, view_rows)
     sync_selected_pid_from_row(mut st)
     .Redraw
@@ -576,7 +748,7 @@ priv fn nav_select(
     idx: u64,
     view_rows: u64,
 ) -> tui.Action {
-    let rows = st.visible_indices.len()
+    let rows = st.visible_rows.len()
     st.table.select(idx, rows, view_rows)
     sync_selected_pid_from_row(mut st)
     .Redraw
@@ -615,25 +787,51 @@ priv fn key_in_process_tab(
         return .Some(nav_select(mut st, 0, view_rows))
     }
     if chord_matches(code, mods, terminal.KEY_END, 0) {
-        let rows = st.visible_indices.len()
+        let rows = st.visible_rows.len()
         let last = if rows == 0 { 0 } else { rows - 1 }
         return .Some(nav_select(mut st, last, view_rows))
     }
+    if chord_matches(code, mods, 'g', 0) || chord_matches(code, mods, 'G', 0) {
+        return .Some(update_msg(mut st, .ToggleGroup))
+    }
+    if chord_matches(code, mods, terminal.KEY_RIGHT, 0) || chord_matches(code, mods, 'l', 0) {
+        if selected_visible_row(st) is .Some(.Group { group_index }) {
+            let _ = set_group_expanded(mut st, group_index, true)
+            return .Some(.Redraw)
+        }
+        return .None
+    }
+    if chord_matches(code, mods, terminal.KEY_LEFT, 0) || chord_matches(code, mods, 'h', 0) {
+        match selected_visible_row(st) {
+            .Some(.Group { group_index }) => {
+                let _ = set_group_expanded(mut st, group_index, false)
+                return .Some(.Redraw)
+            },
+            .Some(.Proc { in_group: true, .. }) => {
+                let _ = jump_to_parent_group(mut st, view_rows)
+                return .Some(.Redraw)
+            },
+            _ => return .None,
+        }
+    }
     if enter_matches(code, mods) {
-        match selected_row_pid(st) {
-            .Some(pid) => return .Some(update_msg(mut st, .OpenInspect(pid))),
+        match selected_visible_row(st) {
+            .Some(.Group { group_index }) => return .Some(update_msg(mut st, .ToggleGroupExpand(group_index))),
+            .Some(.Proc { index, .. }) => return .Some(update_msg(mut st, .OpenInspect(st.snapshot.procs[index].pid))),
             .None => return .None,
         }
     }
     if chord_matches(code, mods, 'x', 0) || chord_matches(code, mods, terminal.KEY_DELETE, 0) {
-        match selected_row_pid(st) {
-            .Some(pid) => return .Some(update_msg(mut st, .RequestEndTask(pid))),
+        match selected_visible_row(st) {
+            .Some(.Group { group_index }) => return .Some(update_msg(mut st, .RequestEndGroup(group_index))),
+            .Some(.Proc { index, .. }) => return .Some(update_msg(mut st, .RequestEndTask(st.snapshot.procs[index].pid))),
             .None => return .None,
         }
     }
     if chord_matches(code, mods, 'X', 0) {
-        match selected_row_pid(st) {
-            .Some(pid) => return .Some(update_msg(mut st, .RequestForceKill(pid))),
+        match selected_visible_row(st) {
+            .Some(.Group { group_index }) => return .Some(update_msg(mut st, .RequestForceKillGroup(group_index))),
+            .Some(.Proc { index, .. }) => return .Some(update_msg(mut st, .RequestForceKill(st.snapshot.procs[index].pid))),
             .None => return .None,
         }
     }
@@ -856,7 +1054,7 @@ priv fn handle_mouse_event(
     if kind != terminal.MOUSE_SCROLL_UP && kind != terminal.MOUSE_SCROLL_DOWN {
         return .None
     }
-    let rows = st.visible_indices.len()
+    let rows = st.visible_rows.len()
     let delta = if kind == terminal.MOUSE_SCROLL_UP { -3i64 } else { 3i64 }
     let _ = st.table.move_by(delta, rows, view_rows)
     sync_selected_pid_from_row(mut st)

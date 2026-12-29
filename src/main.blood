@@ -25,6 +25,7 @@ priv fn help_text() -> str {
           --config PATH       Read and save appearance here (XDG config directory
                               or ~/.config/blood-top/theme.conf by default)
           --no-config         Disable appearance file reads and writes
+      -g, --group             Start with processes grouped by application
           --once              Collect two samples (150ms apart), print summary, and exit
           --bench-samples N   Benchmark N collector samples after 3 warmups and exit
       -V, --version           Show version and exit
@@ -40,7 +41,8 @@ priv fn help_text() -> str {
       X                       Force kill (SIGKILL, with confirmation)
       p                       Pause / resume selected process (SIGSTOP / SIGCONT)
       s / S / R               Cycle sort column / flip sort direction
-      t / u / K               Toggle tree view / my processes / kernel threads
+      g / t / u / K           Group apps / tree view / my processes / kernel threads
+      Left / Right / h / l    Collapse / expand selected process group
       Space / F5              Pause updates / refresh now
       + / -                   Faster / slower refresh interval
       T                       Cycle base preset
@@ -183,6 +185,50 @@ priv fn save_config(mut st: btop.model.AppState, path: str, now: u64) needs { st
 priv fn dispatch_signal(mut st: btop.model.AppState, now_ns: u64) needs { std.sys.Process } {
     let ps_opt = std.mem.take(mut st.pending_signal)
     let .Some(ps) = ps_opt else { return }
+    if ps.pids.len() > 0 {
+        let sent: u64 = 0
+        let denied: u64 = 0
+        let gone: u64 = 0
+        let failed: u64 = 0
+        for i in 0..ps.pids.len() {
+            let pid = ps.pids[i]
+            try {
+                std.sys.Process.kill(pid.to_u64(), ps.sig)?
+                sent += 1
+            } catch {
+                err => {
+                    if err.code == std.os.EPERM {
+                        denied += 1
+                    } else if err.code == std.os.ESRCH {
+                        gone += 1
+                    } else {
+                        failed += 1
+                    }
+                }
+            }
+        }
+        let total = ps.pids.len()
+        let name = if ps.group_label.is_empty() { "group" } else { ps.group_label }
+        let level: btop.model.ToastLevel = if denied == 0 && failed == 0 { .Ok } else if sent > 0 { .Warn } else { .Danger }
+        let msg = if sent == total {
+            "Sent ${ps.label} to $total processes in $name"
+        } else {
+            let extra = ""
+            if denied > 0 { extra.push("$denied denied") }
+            if gone > 0 {
+                if !extra.is_empty() { extra.push(", ") }
+                extra.push("$gone exited")
+            }
+            if failed > 0 {
+                if !extra.is_empty() { extra.push(", ") }
+                extra.push("$failed failed")
+            }
+            "Sent ${ps.label} to $sent/$total in $name ($extra)"
+        }
+        btop.app.set_toast(mut st, level, msg, now_ns, TOAST_TTL_NS)
+        st.needs_sample = true
+        return
+    }
     let ok = try {
         std.sys.Process.kill(ps.pid.to_u64(), ps.sig)?
         true
