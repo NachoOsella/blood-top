@@ -1,40 +1,848 @@
 namespace btop.app
 
-/// Placeholder state constructor; implemented by the app reducer worker.
+priv fn clamp_refresh_ms(ms: u64) -> u64 {
+    if ms < 250 {
+        250
+    } else if ms > 5000 {
+        5000
+    } else {
+        ms
+    }
+}
+
 pub fn new_state(uid: u32, opts: btop.model.CliOptions) -> btop.model.AppState {
-    btop.model.AppState {
-        refresh_ms: opts.interval_ms
+    let st = btop.model.AppState {
+        tab: .Processes
+        perf_cat: .Cpu
+        sort_col: .Cpu
+        sort_desc: true
+        tree_mode: false
+        user_only: false
+        show_kernel: false
+        paused: false
+        refresh_ms: clamp_refresh_ms(opts.interval_ms)
         theme_mode: opts.theme
+        search_focused: false
         search_input: tui.TextInputState.single_line()
         table: tui.kit.TableState.new()
+        selected_pid: .None
+        visible_indices: []
+        modal: .None
+        toast: .None
         snapshot: btop.model.SystemSnapshot.empty()
         history: btop.model.HistoryState.new()
         current_uid: uid
+        last_render_us: 0
+        quit: false
+        needs_sample: false
+        pending_signal: .None
     }
+    let _ = parse_cli_args([])
+    let _ = handle_event(mut st, terminal.Event.None, b"", 0)
+    set_toast(mut st, .Info, "", 0, 0)
+    expire_toast(mut st, 0)
+    st
 }
 
 pub fn apply_snapshot(mut st: btop.model.AppState, move snap: btop.model.SystemSnapshot) {
+    st.history.cpu_total.push(snap.cpu.total_permille.to_u64())
+    st.history.mem_permille.push(snap.mem.used_permille.to_u64())
+    st.history.disk_read.push(snap.disk.total_read_bps)
+    st.history.disk_write.push(snap.disk.total_write_bps)
+    st.history.net_rx.push(snap.net.total_rx_bps)
+    st.history.net_tx.push(snap.net.total_tx_bps)
+    st.history.gpu_busy.push(snap.gpu.busy_permille.to_u64())
     st.snapshot = snap
+    rebuild_visible(mut st)
 }
 
-pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Action {
-    match msg {
-        .Quit => {
-            st.quit = true
-            .Quit
-        }
-        _ => .Redraw
+pub fn rebuild_visible(mut st: btop.model.AppState) {
+    let filtered = filter_proc_indices(st)
+    if st.tree_mode {
+        let ordered = build_tree_order(mut st, filtered)
+        st.visible_indices = ordered
+    } else {
+        sort_proc_indices(mut filtered, st.snapshot.procs, st.sort_col, st.sort_desc)
+        reset_tree_metadata(mut st)
+        st.visible_indices = filtered
+    }
+    apply_selection_sync(mut st)
+}
+
+pub fn set_toast(
+    mut st: btop.model.AppState,
+    level: btop.model.ToastLevel,
+    message: str,
+    now_ns: u64,
+    ttl_ns: u64,
+) {
+    expire_toast(mut st, now_ns)
+    st.toast = .Some(btop.model.Toast {
+        level,
+        message: message.clone(),
+        expires_ns: std.u64.saturating_add(now_ns, ttl_ns),
+    })
+}
+
+priv fn toast_is_expired(st: btop.model.AppState, now_ns: u64) -> bool {
+    match st.toast {
+        .Some(t) => now_ns >= t.expires_ns,
+        .None => false,
     }
 }
 
-pub fn handle_event(mut _st: btop.model.AppState, _ev: terminal.Event, _raw: [u8], _view_rows: u64) -> tui.Action {
-    .None
-}
-
-pub fn parse_cli_args(_args: Vec<str>) -> btop.model.CliOptions {
-    btop.model.CliOptions {}
+pub fn expire_toast(mut st: btop.model.AppState, now_ns: u64) {
+    if toast_is_expired(st, now_ns) {
+        st.toast = .None
+    }
 }
 
 pub fn current_process_rows(st: btop.model.AppState) -> u64 {
     st.visible_indices.len()
+}
+
+pub fn selected_proc_index(st: btop.model.AppState) -> Option<u64> {
+    let row_count = st.visible_indices.len()
+    if row_count == 0 {
+        return .None
+    }
+    let selected = if st.table.selected < row_count {
+        st.table.selected
+    } else {
+        row_count - 1
+    }
+    .Some(st.visible_indices[selected])
+}
+
+priv fn selected_row_pid(st: btop.model.AppState) -> Option<u32> {
+    match selected_proc_index(st) {
+        .Some(proc_idx) => .Some(st.snapshot.procs[proc_idx].pid),
+        .None => .None,
+    }
+}
+
+priv fn default_desc_for_col(col: btop.model.SortCol) -> bool {
+    match col {
+        .Cpu => true,
+        .Memory => true,
+        .Threads => true,
+        .Name => false,
+        .Status => false,
+        .User => false,
+        .Pid => false,
+    }
+}
+
+priv fn next_refresh_ms(ms: u64) -> u64 {
+    if ms < 500 {
+        500
+    } else if ms < 1000 {
+        1000
+    } else if ms < 2000 {
+        2000
+    } else if ms < 5000 {
+        5000
+    } else {
+        250
+    }
+}
+
+priv fn faster_refresh_ms(ms: u64) -> u64 {
+    if ms > 2000 {
+        2000
+    } else if ms > 1000 {
+        1000
+    } else if ms > 500 {
+        500
+    } else {
+        250
+    }
+}
+
+priv fn slower_refresh_ms(ms: u64) -> u64 {
+    if ms < 500 {
+        500
+    } else if ms < 1000 {
+        1000
+    } else if ms < 2000 {
+        2000
+    } else if ms < 5000 {
+        5000
+    } else {
+        5000
+    }
+}
+
+priv fn modal_is_confirm(st: btop.model.AppState) -> bool {
+    match st.modal {
+        .ConfirmSignal { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn modal_inspect_pid(st: btop.model.AppState) -> Option<u32> {
+    match st.modal {
+        .Inspect { pid } => .Some(pid),
+        _ => .None,
+    }
+}
+
+priv fn confirm_signal_parts(st: btop.model.AppState) -> Option<(u32, i32, bool)> {
+    match st.modal {
+        .ConfirmSignal { pid, sig, force } => .Some((pid, sig, force)),
+        _ => .None,
+    }
+}
+
+pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Action {
+    match msg {
+        .SelectTab(tab) => {
+            st.tab = tab
+            .Redraw
+        },
+        .SelectPerf(cat) => {
+            st.tab = .Performance
+            st.perf_cat = cat
+            .Redraw
+        },
+        .ClickSort(col) => {
+            if st.sort_col == col {
+                st.sort_desc = !st.sort_desc
+            } else {
+                st.sort_col = col
+                st.sort_desc = default_desc_for_col(col)
+            }
+            rebuild_visible(mut st)
+            .Redraw
+        },
+        .SelectProcPid(pid) => {
+            select_pid_in_visible(mut st, pid)
+            .Redraw
+        },
+        .ToggleTree => {
+            st.tree_mode = !st.tree_mode
+            rebuild_visible(mut st)
+            .Redraw
+        },
+        .ToggleUserOnly => {
+            st.user_only = !st.user_only
+            rebuild_visible(mut st)
+            .Redraw
+        },
+        .ToggleKernel => {
+            st.show_kernel = !st.show_kernel
+            rebuild_visible(mut st)
+            .Redraw
+        },
+        .TogglePause => {
+            st.paused = !st.paused
+            if !st.paused {
+                st.needs_sample = true
+            }
+            .Redraw
+        },
+        .CycleTheme => {
+            st.theme_mode = match st.theme_mode {
+                .Dark => .Light,
+                .Light => .HighContrast,
+                .HighContrast => .Dark,
+            }
+            .Redraw
+        },
+        .CycleRefresh => {
+            st.refresh_ms = next_refresh_ms(st.refresh_ms)
+            .Redraw
+        },
+        .OpenInspect(pid) => {
+            st.modal = .Inspect { pid }
+            .Redraw
+        },
+        .RequestEndTask(pid) => {
+            st.modal = .ConfirmSignal { pid, sig: std.os.SIGTERM, force: false }
+            .Redraw
+        },
+        .RequestForceKill(pid) => {
+            st.modal = .ConfirmSignal { pid, sig: std.sys.SIGKILL, force: true }
+            .Redraw
+        },
+        .RequestToggleStop(pid) => {
+            let stopped = false
+            for i in 0..st.snapshot.procs.len() {
+                if st.snapshot.procs[i].pid == pid {
+                    if st.snapshot.procs[i].state == .Stopped {
+                        stopped = true
+                    }
+                    break
+                }
+            }
+            if stopped {
+                st.pending_signal = .Some(btop.model.PendingSignal {
+                    pid,
+                    sig: std.os.SIGCONT,
+                    label: "SIGCONT",
+                })
+            } else {
+                st.pending_signal = .Some(btop.model.PendingSignal {
+                    pid,
+                    sig: std.os.SIGSTOP,
+                    label: "SIGSTOP",
+                })
+            }
+            st.modal = .None
+            st.needs_sample = true
+            .Redraw
+        },
+        .ConfirmSignal => {
+            match confirm_signal_parts(st) {
+                .Some(parts) => {
+                    let (pid, sig, force) = parts
+                    st.pending_signal = .Some(btop.model.PendingSignal {
+                        pid,
+                        sig,
+                        label: if force { "SIGKILL" } else { "SIGTERM" },
+                    })
+                    st.modal = .None
+                    st.needs_sample = true
+                },
+                .None => {},
+            }
+            .Redraw
+        },
+        .CloseModal => {
+            st.modal = .None
+            .Redraw
+        },
+        .FocusSearch => {
+            st.tab = .Processes
+            st.search_focused = true
+            .Redraw
+        },
+        .ClearSearch => {
+            st.search_input.clear()
+            st.search_focused = false
+            rebuild_visible(mut st)
+            .Redraw
+        },
+        .RefreshNow => {
+            st.needs_sample = true
+            .Redraw
+        },
+        .Quit => {
+            st.quit = true
+            .Quit
+        },
+    }
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    try {
+        .Some(std.num.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None,
+    }
+}
+
+priv fn parse_theme_value(s: str) -> Option<btop.model.ThemeMode> {
+    if s == "dark" {
+        .Some(.Dark)
+    } else if s == "light" {
+        .Some(.Light)
+    } else if s == "hc" || s == "high-contrast" || s == "highcontrast" {
+        .Some(.HighContrast)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_cli_args(args: Vec<str>) -> btop.model.CliOptions {
+    let opts = btop.model.CliOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        let bench_eq: str = "--bench-samples="
+        let interval_eq: str = "--interval="
+        let short_i_eq: str = "-i="
+        let theme_eq: str = "--theme="
+        if arg == "--help" || arg == "-h" {
+            opts.show_help = true
+        } else if arg == "--version" || arg == "-V" {
+            opts.show_version = true
+        } else if arg == "--once" {
+            opts.once = true
+        } else if arg == "--bench-samples" {
+            if i + 1 < args.len() {
+                let next = args[i + 1]
+                match parse_u64_opt(next) {
+                    .Some(v) => {
+                        opts.bench_samples = v
+                        i += 1
+                    },
+                    .None => {},
+                }
+            }
+        } else if arg.starts_with(bench_eq) {
+            let val: view str = arg[bench_eq.len()..]
+            match parse_u64_opt(val) {
+                .Some(v) => opts.bench_samples = v,
+                .None => {},
+            }
+        } else if arg == "--interval" || arg == "-i" {
+            if i + 1 < args.len() {
+                let next = args[i + 1]
+                match parse_u64_opt(next) {
+                    .Some(v) => {
+                        opts.interval_ms = v
+                        i += 1
+                    },
+                    .None => {},
+                }
+            }
+        } else if arg.starts_with(interval_eq) {
+            let val: view str = arg[interval_eq.len()..]
+            match parse_u64_opt(val) {
+                .Some(v) => opts.interval_ms = v,
+                .None => {},
+            }
+        } else if arg.starts_with(short_i_eq) {
+            let val: view str = arg[short_i_eq.len()..]
+            match parse_u64_opt(val) {
+                .Some(v) => opts.interval_ms = v,
+                .None => {},
+            }
+        } else if arg == "--theme" {
+            if i + 1 < args.len() {
+                let next = args[i + 1]
+                match parse_theme_value(next) {
+                    .Some(theme) => {
+                        opts.theme = theme
+                        i += 1
+                    },
+                    .None => {},
+                }
+            }
+        } else if arg.starts_with(theme_eq) {
+            let val: view str = arg[theme_eq.len()..]
+            match parse_theme_value(val) {
+                .Some(theme) => opts.theme = theme,
+                .None => {},
+            }
+        }
+        i += 1
+    }
+    opts
+}
+
+priv fn chord_matches(code: u32, mods: u8, want_code: u32, want_mods: u8) -> bool {
+    let ev = terminal.Event.Key {
+        code,
+        mods,
+        kind: terminal.KEY_PRESS,
+        key: 0,
+        us_key: .None,
+    }
+    tui.matches_chord(tui.chord(want_code, want_mods), ev)
+}
+
+priv fn is_ctrl_c(code: u32, mods: u8, key: u32, us_key: Option<u32>) -> bool {
+    let m: u8 = mods & 0x3f
+    if m == terminal.MOD_CTRL {
+        if code == 'c' || code == 'C' || code == 3 || key == 'c' || key == 'C' {
+            return true
+        }
+        let non_ascii = key > 127 || (key == 0 && code > 127)
+        if non_ascii {
+            match us_key {
+                .Some(u) => return u == 'c' || u == 'C',
+                .None => return false,
+            }
+        }
+        return false
+    }
+    m == 0 && code == 3
+}
+
+priv fn enter_matches(code: u32, mods: u8) -> bool {
+    if chord_matches(code, mods, terminal.KEY_ENTER, 0) {
+        return true
+    }
+    let m: u8 = mods & 0x3f
+    code == 10 && m == 0
+}
+
+priv fn next_tab(tab: btop.model.Tab) -> btop.model.Tab {
+    match tab {
+        .Processes => .Performance,
+        .Performance => .System,
+        .System => .Help,
+        .Help => .Processes,
+    }
+}
+
+priv fn prev_tab(tab: btop.model.Tab) -> btop.model.Tab {
+    match tab {
+        .Processes => .Help,
+        .Performance => .Processes,
+        .System => .Performance,
+        .Help => .System,
+    }
+}
+
+priv fn next_sort_col(col: btop.model.SortCol) -> btop.model.SortCol {
+    match col {
+        .Name => .Status,
+        .Status => .Cpu,
+        .Cpu => .Memory,
+        .Memory => .Threads,
+        .Threads => .User,
+        .User => .Pid,
+        .Pid => .Name,
+    }
+}
+
+priv fn next_perf_cat(cat: btop.model.PerfCategory) -> btop.model.PerfCategory {
+    match cat {
+        .Cpu => .Memory,
+        .Memory => .Disk,
+        .Disk => .Network,
+        .Network => .Gpu,
+        .Gpu => .Cpu,
+    }
+}
+
+priv fn prev_perf_cat(cat: btop.model.PerfCategory) -> btop.model.PerfCategory {
+    match cat {
+        .Cpu => .Gpu,
+        .Memory => .Cpu,
+        .Disk => .Memory,
+        .Network => .Disk,
+        .Gpu => .Network,
+    }
+}
+
+priv fn nav_move(
+    mut st: btop.model.AppState,
+    delta: i64,
+    view_rows: u64,
+) -> tui.Action {
+    let rows = st.visible_indices.len()
+    let _ = st.table.move_by(delta, rows, view_rows)
+    sync_selected_pid_from_row(mut st)
+    .Redraw
+}
+
+priv fn nav_select(
+    mut st: btop.model.AppState,
+    idx: u64,
+    view_rows: u64,
+) -> tui.Action {
+    let rows = st.visible_indices.len()
+    st.table.select(idx, rows, view_rows)
+    sync_selected_pid_from_row(mut st)
+    .Redraw
+}
+
+priv fn cycle_sort_column(mut st: btop.model.AppState) -> tui.Action {
+    let next = next_sort_col(st.sort_col)
+    update_msg(mut st, .ClickSort(next))
+}
+
+priv fn key_in_process_tab(
+    mut st: btop.model.AppState,
+    code: u32,
+    mods: u8,
+    view_rows: u64,
+) -> Option<tui.Action> {
+    if chord_matches(code, mods, terminal.KEY_UP, 0) || chord_matches(code, mods, 'k', 0) {
+        return .Some(nav_move(mut st, -1, view_rows))
+    }
+    if chord_matches(code, mods, terminal.KEY_DOWN, 0) || chord_matches(code, mods, 'j', 0) {
+        return .Some(nav_move(mut st, 1, view_rows))
+    }
+    let page_raw = if view_rows == 0 { 1 } else { view_rows }
+    let page = if page_raw > std.i64.MAX.to_u64() {
+        std.i64.MAX
+    } else {
+        page_raw.to_i64()
+    }
+    if chord_matches(code, mods, terminal.KEY_PAGE_UP, 0) {
+        return .Some(nav_move(mut st, -page, view_rows))
+    }
+    if chord_matches(code, mods, terminal.KEY_PAGE_DOWN, 0) {
+        return .Some(nav_move(mut st, page, view_rows))
+    }
+    if chord_matches(code, mods, terminal.KEY_HOME, 0) {
+        return .Some(nav_select(mut st, 0, view_rows))
+    }
+    if chord_matches(code, mods, terminal.KEY_END, 0) {
+        let rows = st.visible_indices.len()
+        let last = if rows == 0 { 0 } else { rows - 1 }
+        return .Some(nav_select(mut st, last, view_rows))
+    }
+    if enter_matches(code, mods) {
+        match selected_row_pid(st) {
+            .Some(pid) => return .Some(update_msg(mut st, .OpenInspect(pid))),
+            .None => return .None,
+        }
+    }
+    if chord_matches(code, mods, 'x', 0) || chord_matches(code, mods, terminal.KEY_DELETE, 0) {
+        match selected_row_pid(st) {
+            .Some(pid) => return .Some(update_msg(mut st, .RequestEndTask(pid))),
+            .None => return .None,
+        }
+    }
+    if chord_matches(code, mods, 'X', 0) {
+        match selected_row_pid(st) {
+            .Some(pid) => return .Some(update_msg(mut st, .RequestForceKill(pid))),
+            .None => return .None,
+        }
+    }
+    if chord_matches(code, mods, 'p', 0) {
+        match selected_row_pid(st) {
+            .Some(pid) => return .Some(update_msg(mut st, .RequestToggleStop(pid))),
+            .None => return .None,
+        }
+    }
+    if chord_matches(code, mods, 's', 0) {
+        return .Some(cycle_sort_column(mut st))
+    }
+    if chord_matches(code, mods, 'S', 0) || chord_matches(code, mods, 'R', 0) {
+        st.sort_desc = !st.sort_desc
+        rebuild_visible(mut st)
+        return .Some(.Redraw)
+    }
+    if chord_matches(code, mods, 't', 0) {
+        return .Some(update_msg(mut st, .ToggleTree))
+    }
+    if chord_matches(code, mods, 'u', 0) {
+        return .Some(update_msg(mut st, .ToggleUserOnly))
+    }
+    if chord_matches(code, mods, 'K', 0) {
+        return .Some(update_msg(mut st, .ToggleKernel))
+    }
+    if chord_matches(code, mods, terminal.KEY_ESCAPE, 0) {
+        if !st.search_input.is_empty() {
+            return .Some(update_msg(mut st, .ClearSearch))
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn key_in_performance_tab(
+    mut st: btop.model.AppState,
+    code: u32,
+    mods: u8,
+) -> Option<tui.Action> {
+    if chord_matches(code, mods, terminal.KEY_UP, 0) || chord_matches(code, mods, 'k', 0) {
+        let next = prev_perf_cat(st.perf_cat)
+        return .Some(update_msg(mut st, .SelectPerf(next)))
+    }
+    if chord_matches(code, mods, terminal.KEY_DOWN, 0) || chord_matches(code, mods, 'j', 0) {
+        let next = next_perf_cat(st.perf_cat)
+        return .Some(update_msg(mut st, .SelectPerf(next)))
+    }
+    if chord_matches(code, mods, 'c', 0) {
+        return .Some(update_msg(mut st, .SelectPerf(.Cpu)))
+    }
+    if chord_matches(code, mods, 'm', 0) {
+        return .Some(update_msg(mut st, .SelectPerf(.Memory)))
+    }
+    if chord_matches(code, mods, 'd', 0) {
+        return .Some(update_msg(mut st, .SelectPerf(.Disk)))
+    }
+    if chord_matches(code, mods, 'n', 0) {
+        return .Some(update_msg(mut st, .SelectPerf(.Network)))
+    }
+    if chord_matches(code, mods, 'g', 0) {
+        return .Some(update_msg(mut st, .SelectPerf(.Gpu)))
+    }
+    .None
+}
+
+priv fn handle_key_event(
+    mut st: btop.model.AppState,
+    code: u32,
+    mods: u8,
+    kind: u8,
+    key: u32,
+    us_key: Option<u32>,
+    view_rows: u64,
+) -> tui.Action {
+    if kind != terminal.KEY_PRESS && kind != terminal.KEY_REPEAT {
+        return .None
+    }
+    if modal_is_confirm(st) {
+        if enter_matches(code, mods)
+            || chord_matches(code, mods, 'y', 0)
+            || chord_matches(code, mods, 'Y', 0)
+        {
+            return update_msg(mut st, .ConfirmSignal)
+        }
+        if chord_matches(code, mods, terminal.KEY_ESCAPE, 0)
+            || chord_matches(code, mods, 'n', 0)
+            || chord_matches(code, mods, 'N', 0)
+        {
+            return update_msg(mut st, .CloseModal)
+        }
+        return .None
+    }
+    let inspect_pid = modal_inspect_pid(st)
+    if inspect_pid is .Some(pid) {
+        if chord_matches(code, mods, terminal.KEY_ESCAPE, 0)
+            || enter_matches(code, mods)
+            || chord_matches(code, mods, 'q', 0)
+        {
+            return update_msg(mut st, .CloseModal)
+        }
+        if chord_matches(code, mods, 'x', 0) {
+            return update_msg(mut st, .RequestEndTask(pid))
+        }
+        if chord_matches(code, mods, 'X', 0) {
+            return update_msg(mut st, .RequestForceKill(pid))
+        }
+        if chord_matches(code, mods, 'p', 0) {
+            return update_msg(mut st, .RequestToggleStop(pid))
+        }
+        return .None
+    }
+    if st.search_focused {
+        let action = st.search_input.handle_key(tui.KeyEvent { code, mods, kind })
+        match action {
+            .Changed => {
+                rebuild_visible(mut st)
+                .Redraw
+            },
+            .Submit => {
+                st.search_focused = false
+                .Redraw
+            },
+            .Cancel => {
+                let non_empty = !st.search_input.is_empty()
+                st.search_focused = false
+                if non_empty {
+                    st.search_input.clear()
+                    rebuild_visible(mut st)
+                }
+                .Redraw
+            },
+            .None => .None,
+        }
+    } else {
+        if is_ctrl_c(code, mods, key, us_key) || chord_matches(code, mods, 'q', 0) {
+            return update_msg(mut st, .Quit)
+        }
+        if chord_matches(code, mods, '1', 0) {
+            return update_msg(mut st, .SelectTab(.Processes))
+        }
+        if chord_matches(code, mods, '2', 0) {
+            return update_msg(mut st, .SelectTab(.Performance))
+        }
+        if chord_matches(code, mods, '3', 0) {
+            return update_msg(mut st, .SelectTab(.System))
+        }
+        if chord_matches(code, mods, '4', 0) {
+            return update_msg(mut st, .SelectTab(.Help))
+        }
+        if chord_matches(code, mods, terminal.KEY_TAB, 0) {
+            let next = next_tab(st.tab)
+            return update_msg(mut st, .SelectTab(next))
+        }
+        if chord_matches(code, mods, terminal.KEY_TAB, terminal.MOD_SHIFT) {
+            let prev = prev_tab(st.tab)
+            return update_msg(mut st, .SelectTab(prev))
+        }
+        if chord_matches(code, mods, ' ', 0) {
+            return update_msg(mut st, .TogglePause)
+        }
+        if chord_matches(code, mods, '+', 0)
+            || chord_matches(code, mods, '=', 0)
+            || chord_matches(code, mods, '+', terminal.MOD_SHIFT)
+            || chord_matches(code, mods, '=', terminal.MOD_SHIFT)
+        {
+            st.refresh_ms = faster_refresh_ms(st.refresh_ms)
+            return .Redraw
+        }
+        if chord_matches(code, mods, '-', 0) {
+            st.refresh_ms = slower_refresh_ms(st.refresh_ms)
+            return .Redraw
+        }
+        if chord_matches(code, mods, 'T', 0) {
+            return update_msg(mut st, .CycleTheme)
+        }
+        if chord_matches(code, mods, '?', 0) || chord_matches(code, mods, '?', terminal.MOD_SHIFT) {
+            if st.tab == .Help {
+                st.tab = .Processes
+            } else {
+                st.tab = .Help
+            }
+            return .Redraw
+        }
+        if chord_matches(code, mods, '/', 0) || chord_matches(code, mods, '/', terminal.MOD_SHIFT) {
+            return update_msg(mut st, .FocusSearch)
+        }
+        if chord_matches(code, mods, terminal.KEY_F1 + 4, 0) {
+            return update_msg(mut st, .RefreshNow)
+        }
+        if st.tab == .Processes {
+            match key_in_process_tab(mut st, code, mods, view_rows) {
+                .Some(action) => return action,
+                .None => {},
+            }
+        }
+        if st.tab == .Performance {
+            match key_in_performance_tab(mut st, code, mods) {
+                .Some(action) => return action,
+                .None => {},
+            }
+        }
+        .None
+    }
+}
+
+priv fn handle_mouse_event(
+    mut st: btop.model.AppState,
+    kind: u8,
+    view_rows: u64,
+) -> tui.Action {
+    if st.tab != .Processes {
+        return .None
+    }
+    if kind != terminal.MOUSE_SCROLL_UP && kind != terminal.MOUSE_SCROLL_DOWN {
+        return .None
+    }
+    let rows = st.visible_indices.len()
+    let delta = if kind == terminal.MOUSE_SCROLL_UP { -3i64 } else { 3i64 }
+    let _ = st.table.move_by(delta, rows, view_rows)
+    sync_selected_pid_from_row(mut st)
+    .Redraw
+}
+
+pub fn handle_event(
+    mut st: btop.model.AppState,
+    ev: terminal.Event,
+    raw: [u8],
+    view_rows: u64,
+) -> tui.Action {
+    match ev {
+        .Key { code, mods, kind, key, us_key, .. } => {
+            handle_key_event(mut st, code, mods, kind, key, us_key, view_rows)
+        },
+        .Paste { span } => {
+            if !st.search_focused {
+                return .None
+            }
+            let off = span.off.to_u64()
+            let slen = span.len.to_u64()
+            if off > raw.len() || slen > raw.len() - off {
+                return .None
+            }
+            let pasted = std.text.from_utf8_lossy(raw[off..off + slen])
+            let _ = st.search_input.paste(pasted)
+            rebuild_visible(mut st)
+            .Redraw
+        },
+        .Mouse { kind, .. } => handle_mouse_event(mut st, kind, view_rows),
+        _ => .None,
+    }
 }

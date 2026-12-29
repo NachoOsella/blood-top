@@ -1,0 +1,320 @@
+namespace btop.app
+
+@derive(Copy)
+priv struct TreeFrame {
+    idx: u64,
+    depth: u16,
+    last: bool,
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn case_insensitive_compare(a: str, b: str) -> std.Ordering {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let alen = ab.len()
+    let blen = bb.len()
+    let n = if alen < blen { alen } else { blen }
+    for i in 0..n {
+        let ca = ascii_lower_byte(ab[i])
+        let cb = ascii_lower_byte(bb[i])
+        if ca < cb { return .Less }
+        if ca > cb { return .Greater }
+    }
+    alen.cmp(blen)
+}
+
+priv fn state_rank(s: btop.model.ProcState) -> u64 {
+    match s {
+        .Running => 0
+        .Sleeping => 1
+        .DiskSleep => 2
+        .Stopped => 3
+        .Zombie => 4
+        .Idle => 5
+        .Unknown => 6
+    }
+}
+
+priv fn pid_matches_query(pid: u32, query: str) -> bool {
+    let ps: str = ""
+    std.text.push_u64(mut ps, pid.to_u64())
+    btop.util.ascii_lower_contains(ps, query)
+}
+
+priv fn compare_proc_indices(
+    a_idx: u64,
+    b_idx: u64,
+    procs: Vec<btop.model.ProcInfo>,
+    col: btop.model.SortCol,
+    desc: bool,
+) -> std.Ordering {
+    let primary = match col {
+        .Name => case_insensitive_compare(procs[a_idx].name, procs[b_idx].name),
+        .Status => state_rank(procs[a_idx].state).cmp(state_rank(procs[b_idx].state)),
+        .Cpu => procs[a_idx].cpu_permille.cmp(procs[b_idx].cpu_permille),
+        .Memory => procs[a_idx].rss_kib.cmp(procs[b_idx].rss_kib),
+        .Threads => procs[a_idx].threads.cmp(procs[b_idx].threads),
+        .User => case_insensitive_compare(procs[a_idx].user, procs[b_idx].user),
+        .Pid => procs[a_idx].pid.cmp(procs[b_idx].pid),
+    }
+    let ordered = if desc { primary.reverse() } else { primary }
+    match ordered {
+        .Equal => procs[a_idx].pid.cmp(procs[b_idx].pid),
+        o => o,
+    }
+}
+
+/// Filters snapshot process indices by kernel visibility, owning user, and search query.
+pub fn filter_proc_indices(st: btop.model.AppState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let proc_count = st.snapshot.procs.len()
+    let query_raw = st.search_input.text()
+    let query = query_raw.trim()
+    let has_query = query.len() > 0
+    for i in 0..proc_count {
+        if !st.show_kernel && st.snapshot.procs[i].is_kernel {
+            continue
+        }
+        if st.user_only && st.snapshot.procs[i].uid != st.current_uid {
+            continue
+        }
+        if has_query {
+            let matched = btop.util.ascii_lower_contains(st.snapshot.procs[i].name, query)
+                || btop.util.ascii_lower_contains(st.snapshot.procs[i].cmdline, query)
+                || btop.util.ascii_lower_contains(st.snapshot.procs[i].user, query)
+                || pid_matches_query(st.snapshot.procs[i].pid, query)
+            if !matched {
+                continue
+            }
+        }
+        out.push(i)
+    }
+    out
+}
+
+/// Sorts process indices by the active column and direction, with ascending PID as tie-breaker.
+pub fn sort_proc_indices(
+    mut indices: Vec<u64>,
+    procs: Vec<btop.model.ProcInfo>,
+    col: btop.model.SortCol,
+    desc: bool,
+) {
+    indices.sort_by { a, b => compare_proc_indices(a, b, procs, col, desc) }
+}
+
+/// Resets tree rendering metadata on every process entry.
+pub fn reset_tree_metadata(mut st: btop.model.AppState) {
+    for i in 0..st.snapshot.procs.len() {
+        st.snapshot.procs[i].tree_depth = 0
+        st.snapshot.procs[i].tree_last = false
+        st.snapshot.procs[i].has_children = false
+    }
+}
+
+priv fn tree_depth_next(depth: u16) -> u16 {
+    if depth < std.u16.MAX { depth + 1 } else { depth }
+}
+
+/// Emits a preorder DFS from `roots`, marking nodes visited so cycles terminate.
+priv fn emit_tree_dfs(
+    mut st: btop.model.AppState,
+    children: Vec<Vec<u64>>,
+    roots: Vec<u64>,
+    mut visited: Vec<bool>,
+    mut out: Vec<u64>,
+) {
+    let stack: Vec<TreeFrame> = []
+    let root_count = roots.len()
+    let ri = root_count
+    while ri > 0 {
+        ri -= 1
+        let idx = roots[ri]
+        if !visited[idx] {
+            visited[idx] = true
+            stack.push(TreeFrame { idx, depth: 0, last: ri + 1 == root_count })
+        }
+    }
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let frame = stack[top]
+        stack.truncate(top)
+        let idx = frame.idx
+        out.push(idx)
+        st.snapshot.procs[idx].tree_depth = frame.depth
+        st.snapshot.procs[idx].tree_last = frame.last
+        let child_depth = tree_depth_next(frame.depth)
+        let child_count = children[idx].len()
+        let cpos = child_count
+        let next_is_last = true
+        let any_child = false
+        while cpos > 0 {
+            cpos -= 1
+            let child = children[idx][cpos]
+            if !visited[child] {
+                visited[child] = true
+                stack.push(TreeFrame { idx: child, depth: child_depth, last: next_is_last })
+                next_is_last = false
+                any_child = true
+            }
+        }
+        st.snapshot.procs[idx].has_children = any_child
+    }
+}
+
+/// Builds a cycle-safe DFS preorder over filtered process indices in tree mode.
+pub fn build_tree_order(mut st: btop.model.AppState, filtered: Vec<u64>) -> Vec<u64> {
+    reset_tree_metadata(mut st)
+    let proc_count = st.snapshot.procs.len()
+    let children = Vec.with_capacity<Vec<u64>>(proc_count)
+    for _ in 0..proc_count {
+        children.push(Vec.new<u64>())
+    }
+    let by_pid: Map<u32, u64> = Map.new()
+    for fi in 0..filtered.len() {
+        let idx = filtered[fi]
+        by_pid.insert(st.snapshot.procs[idx].pid, idx)
+    }
+    let roots: Vec<u64> = []
+    for fi in 0..filtered.len() {
+        let idx = filtered[fi]
+        let pid = st.snapshot.procs[idx].pid
+        let ppid = st.snapshot.procs[idx].ppid
+        let is_root = ppid == 0 || ppid == pid
+        if !is_root {
+            match by_pid.lookup(ppid) {
+                .Some(parent_idx) => {
+                    if parent_idx == idx {
+                        is_root = true
+                    } else {
+                        children[parent_idx].push(idx)
+                    }
+                },
+                .None => {
+                    is_root = true
+                },
+            }
+        }
+        if is_root {
+            roots.push(idx)
+        }
+    }
+    let col = st.sort_col
+    let desc = st.sort_desc
+    sort_proc_indices(mut roots, st.snapshot.procs, col, desc)
+    for fi in 0..filtered.len() {
+        let idx = filtered[fi]
+        if children[idx].len() > 1 {
+            sort_proc_indices(mut children[idx], st.snapshot.procs, col, desc)
+        }
+    }
+    let visited: Vec<bool> = Vec.filled<bool>(proc_count, false)
+    let out: Vec<u64> = []
+    emit_tree_dfs(mut st, children, roots, mut visited, mut out)
+    let leftovers: Vec<u64> = []
+    for fi in 0..filtered.len() {
+        let idx = filtered[fi]
+        if !visited[idx] {
+            leftovers.push(idx)
+        }
+    }
+    if leftovers.len() > 0 {
+        sort_proc_indices(mut leftovers, st.snapshot.procs, col, desc)
+        emit_tree_dfs(mut st, children, leftovers, mut visited, mut out)
+    }
+    out
+}
+
+priv fn find_visible_position(st: btop.model.AppState, pid: u32) -> Option<u64> {
+    let row_count = st.visible_indices.len()
+    for pos in 0..row_count {
+        let proc_idx = st.visible_indices[pos]
+        if st.snapshot.procs[proc_idx].pid == pid {
+            return .Some(pos)
+        }
+    }
+    .None
+}
+
+priv fn clamp_table_selection(mut st: btop.model.AppState, row_count: u64) {
+    if row_count == 0 {
+        st.table.selected = 0
+        st.table.offset = 0
+        return
+    }
+    let max_row = row_count - 1
+    if st.table.selected > max_row {
+        st.table.selected = max_row
+    }
+    if st.table.offset > max_row {
+        st.table.offset = max_row
+    }
+    if st.table.selected < st.table.offset {
+        st.table.offset = st.table.selected
+    }
+}
+
+pub fn sync_selected_pid_from_row(mut st: btop.model.AppState) {
+    let row_count = st.visible_indices.len()
+    if row_count == 0 {
+        st.selected_pid = .None
+        return
+    }
+    let selected = if st.table.selected >= row_count {
+        row_count - 1
+    } else {
+        st.table.selected
+    }
+    let proc_idx = st.visible_indices[selected]
+    st.selected_pid = .Some(st.snapshot.procs[proc_idx].pid)
+}
+
+/// Keeps selection on the same PID across rebuilds, clamping when it disappears.
+pub fn apply_selection_sync(mut st: btop.model.AppState) {
+    let row_count = st.visible_indices.len()
+    if row_count == 0 {
+        st.table.selected = 0
+        st.table.offset = 0
+        st.selected_pid = .None
+        return
+    }
+    let sticky = st.selected_pid
+    match sticky {
+        .Some(pid) => match find_visible_position(st, pid) {
+            .Some(pos) => {
+                st.table.selected = pos
+                clamp_table_selection(mut st, row_count)
+            },
+            .None => {
+                clamp_table_selection(mut st, row_count)
+                sync_selected_pid_from_row(mut st)
+            },
+        },
+        .None => {
+            clamp_table_selection(mut st, row_count)
+            sync_selected_pid_from_row(mut st)
+        },
+    }
+}
+
+/// Selects a PID in the visible rows, updating the table selection if present.
+pub fn select_pid_in_visible(mut st: btop.model.AppState, pid: u32) {
+    st.selected_pid = .Some(pid)
+    let row_count = st.visible_indices.len()
+    if row_count == 0 {
+        st.table.selected = 0
+        st.table.offset = 0
+        return
+    }
+    match find_visible_position(st, pid) {
+        .Some(pos) => {
+            st.table.selected = pos
+            clamp_table_selection(mut st, row_count)
+        },
+        .None => {
+            clamp_table_selection(mut st, row_count)
+        },
+    }
+}
