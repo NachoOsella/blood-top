@@ -139,3 +139,22 @@ pub fn serialize_config(mode: btop.model.ThemeMode, colors: btop.model.ColorOver
     }
     out
 }
+
+/// Changes only the preset in an existing config, keeping colors, comments and unknown keys.
+pub fn replace_theme(text: str, mode: btop.model.ThemeMode) -> str {
+    let theme_line = "theme = ${preset_name(mode)}\n"
+    let out = ""
+    let found = false
+    for raw in text.lines() {
+        let eq = raw.find("=") ?? raw.len()
+        if raw[..eq].trim() == "theme" {
+            if !found { out.push(theme_line) }
+            found = true
+        } else {
+            out.push(raw)
+            out.push("\n")
+        }
+    }
+    if !found { out.push(theme_line) }
+    out
+}

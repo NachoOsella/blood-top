@@ -484,6 +484,7 @@ pub struct AppState {
     pub colors: ColorOverrides = ColorOverrides {}
     pub editor: ColorEditor = ColorEditor {}
     pub save_colors: bool = false
+    pub save_theme: bool = false
     pub search_focused: bool = false
     pub search_input: tui.TextInputState
     pub table: tui.kit.TableState
