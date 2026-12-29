@@ -36,6 +36,11 @@ pub struct Palette {
 /// Returns the compact human-readable label for a theme mode.
 priv fn theme_label(mode: btop.model.ThemeMode) -> str {
     match mode {
+        .Terminal => "Terminal"
+        .Nord => "Nord"
+        .Catppuccin => "Catppuccin"
+        .Gruvbox => "Gruvbox"
+        .RosePine => "Rose Pine"
         .Dark => "Dark"
         .Light => "Light"
         .HighContrast => "HC"
@@ -44,6 +49,7 @@ priv fn theme_label(mode: btop.model.ThemeMode) -> str {
 
 /// Resolves the semantic palette for `(mode, depth)`, degrading cleanly to 256, 16, or mono.
 priv fn palette_for(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> Palette {
+    if mode == .Terminal && depth != .Mono { return palette_c16(mode, depth) }
     match depth {
         .Truecolor => palette_truecolor(mode, depth)
         .C256 => palette_c256(mode, depth)
@@ -135,6 +141,8 @@ priv fn palette_truecolor(mode: btop.model.ThemeMode, depth: terminal.ColorDepth
             chart_gpu: tui.Color.hex(0x00ffffu32)
             selection_fg: tui.Color.hex(0x000000u32)
         },
+        .Terminal => palette_c16(mode, depth)
+        .Nord | .Catppuccin | .Gruvbox | .RosePine => named_palette(mode, depth)
         .Dark => Palette {
             mode
             depth
@@ -234,6 +242,8 @@ priv fn palette_c256(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> 
             chart_gpu: tui.Color.palette(51u8)
             selection_fg: tui.Color.palette(16u8)
         },
+        .Terminal => palette_c16(mode, depth)
+        .Nord | .Catppuccin | .Gruvbox | .RosePine => named_palette(mode, depth)
         .Dark => Palette {
             mode
             depth
@@ -298,11 +308,19 @@ priv fn palette_c16(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> P
             chart_disk_r: tui.Color.ansi(14u8)
             chart_disk_w: tui.Color.ansi(11u8)
             chart_net_rx: tui.Color.ansi(10u8)
-            chart_net_tx: tui.Color.ansi(11u8)
+            chart_net_tx: tui.Color.ansi(9)
             chart_gpu: tui.Color.ansi(14u8)
             selection_fg: tui.Color.ansi(15u8)
         }
     } else {
+        let accent = tui.Color.ansi(match mode {
+            .Light => 4
+            .Nord => 14
+            .Catppuccin => 12
+            .Gruvbox => 11
+            .RosePine => 13
+            _ => 6
+        })
         Palette {
             mode
             depth
@@ -316,22 +334,22 @@ priv fn palette_c16(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> P
             title: tui.Color.default()
             quiet: tui.Color.default()
             faint: tui.Color.default()
-            accent: tui.Color.ansi(6u8)
+            accent
             link: tui.Color.ansi(6u8)
             ok: tui.Color.ansi(2u8)
             warn: tui.Color.ansi(3u8)
             danger: tui.Color.ansi(1u8)
-            border: tui.Color.default()
-            border_focus: tui.Color.ansi(6u8)
-            track: tui.Color.default()
+            border: tui.Color.ansi(8)
+            border_focus: accent
+            track: tui.Color.ansi(8)
             chart_fill: tui.Color.ansi(8u8)
-            chart_cpu: tui.Color.ansi(6u8)
+            chart_cpu: accent
             chart_mem: tui.Color.ansi(5u8)
-            chart_disk_r: tui.Color.ansi(6u8)
+            chart_disk_r: tui.Color.ansi(4)
             chart_disk_w: tui.Color.ansi(11u8)
             chart_net_rx: tui.Color.ansi(10u8)
-            chart_net_tx: tui.Color.ansi(11u8)
-            chart_gpu: tui.Color.ansi(5u8)
+            chart_net_tx: tui.Color.ansi(9)
+            chart_gpu: tui.Color.ansi(13)
             selection_fg: tui.Color.default()
         }
     }
@@ -373,31 +391,112 @@ priv fn palette_mono(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> 
     }
 }
 
+// Background, surface, border, selection, foreground, muted, then six accents.
+priv fn named_palette(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> Palette {
+    let rgb: [u32; 12] = match mode {
+        .Nord => [0x2e3440, 0x3b4252, 0x616e88, 0x4c566a, 0xeceff4, 0xc0c8d8,
+                  0x88c0d0, 0xa3be8c, 0xebcb8b, 0xe58c94, 0xb48ead, 0x81a1c1]
+        .Catppuccin => [0x1e1e2e, 0x313244, 0x585b70, 0x45475a, 0xcdd6f4, 0xa6adc8,
+                        0x89b4fa, 0xa6e3a1, 0xf9e2af, 0xf38ba8, 0xcba6f7, 0x94e2d5]
+        .Gruvbox => [0x282828, 0x3c3836, 0x665c54, 0x504945, 0xfbf1c7, 0xbdae93,
+                     0xfabd2f, 0xb8bb26, 0xfe8019, 0xfb4934, 0xd3869b, 0x83a598]
+        _ => [0x191724, 0x26233a, 0x524f67, 0x403d52, 0xe0def4, 0xaaa8c5,
+              0xebbcba, 0x9ccfd8, 0xf6c177, 0xeb6f92, 0xc4a7e7, 0x76b6ce]
+    }
+    let c: [tui.Color; 12] = [tui.Color.default(); 12]
+    for i in 0..rgb.len() {
+        c[i] = depth_color(tui.Color.hex(rgb[i]), depth)
+    }
+    Palette {
+        mode, depth, high_contrast: false,
+        base: c[0], sunken: c[0], raised: c[1], overlay: c[1], selected: c[3],
+        text: c[4], title: c[4], selection_fg: c[4], quiet: c[5], faint: c[5],
+        border: c[2], border_focus: c[6], track: c[2], chart_fill: c[2],
+        accent: c[6], link: c[11], ok: c[7], warn: c[8], danger: c[9],
+        chart_cpu: c[6], chart_mem: c[10], chart_disk_r: c[11], chart_disk_w: c[8],
+        chart_net_rx: c[7], chart_net_tx: c[9], chart_gpu: c[10],
+    }
+}
+
+priv fn depth_color(c: tui.Color, depth: terminal.ColorDepth) -> tui.Color {
+    if depth == .Mono { return tui.Color.default() }
+    if depth == .C256 && c.to_term() is .Rgb { r, g, b } {
+        return tui.Color.palette(terminal.rgb_to_ansi256_euclidean(r, g, b))
+    }
+    // The terminal encoder maps arbitrary user colors to the active ANSI-16 palette.
+    c
+}
+
+priv fn palette_slot(p: Palette, i: u64) -> tui.Color {
+    let slots: [tui.Color; 18] = [
+        p.accent, p.base, p.raised, p.border, p.text, p.quiet, p.ok, p.warn, p.danger,
+        p.selected, p.selection_fg, p.chart_cpu, p.chart_mem, p.chart_disk_r,
+        p.chart_disk_w, p.chart_net_rx, p.chart_net_tx, p.chart_gpu,
+    ]
+    slots[i]
+}
+
+priv fn resolved_palette(mode: btop.model.ThemeMode, depth: terminal.ColorDepth, colors: btop.model.ColorOverrides) -> Palette {
+    let p = palette_for(mode, depth)
+    if depth == .Mono { return p }
+    for i in 0..colors.slots.len() {
+        let .Some(raw) = colors.slots[i] else { continue }
+        let c = depth_color(raw, depth)
+        match btop.model.COLOR_KEYS[i] {
+            "accent" => {
+                p.accent = c
+                p.border_focus = c
+            }
+            "bg" => {
+                p.base = c
+                p.sunken = c
+            }
+            "surface" => {
+                p.raised = c
+                p.overlay = c
+            }
+            "border" => {
+                p.border = c
+                p.track = c
+            }
+            "text" => {
+                p.text = c
+                p.title = c
+            }
+            "muted" => {
+                p.quiet = c
+                p.faint = c
+            }
+            "ok" => p.ok = c
+            "warn" => p.warn = c
+            "danger" => p.danger = c
+            "selection_bg" => p.selected = c
+            "selection_fg" => p.selection_fg = c
+            "chart_cpu" => p.chart_cpu = c
+            "chart_mem" => p.chart_mem = c
+            "chart_disk_r" => p.chart_disk_r = c
+            "chart_disk_w" => p.chart_disk_w = c
+            "chart_net_rx" => p.chart_net_rx = c
+            "chart_net_tx" => p.chart_net_tx = c
+            "chart_gpu" => p.chart_gpu = c
+            _ => ()
+        }
+    }
+    p
+}
+
 priv fn theme_pen(fg: tui.Color, attributes: u16) -> tui.InkPen {
     tui.InkPen { foreground: fg, attributes }
 }
 
 /// Builds the complete `tui.Theme` for a mode and terminal color depth.
-priv fn build_theme(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> tui.Theme {
-    let pal = palette_for(mode, depth);
-    let low_depth = match depth {
-        .Mono | .C16 => true
-        _ => false,
-    };
-    let mono = match depth {
-        .Mono => true
-        _ => false,
-    };
-    let quiet_attr: u16 = if pal.high_contrast {
-        0u16
-    } else if low_depth {
-        ui.tokens.ATTR_DIM
-    } else {
-        0u16
-    };
-    let title_attr: u16 = ui.tokens.ATTR_BOLD;
-    let accent_attr: u16 = ui.tokens.ATTR_BOLD;
-    let strong_attr: u16 = if mono { ui.tokens.ATTR_BOLD } else if low_depth { ui.tokens.ATTR_BOLD } else { 0u16 };
+priv fn build_theme(mode: btop.model.ThemeMode, depth: terminal.ColorDepth, colors: btop.model.ColorOverrides = btop.model.ColorOverrides {}) -> tui.Theme {
+    let pal = resolved_palette(mode, depth, colors)
+    let native = mode == .Terminal || depth == .Mono || depth == .C16
+    let quiet_attr: u16 = if native && !pal.high_contrast && pal.quiet.is_default() { ui.tokens.ATTR_DIM } else { 0 }
+    let title_attr = ui.tokens.ATTR_BOLD
+    let accent_attr = ui.tokens.ATTR_BOLD
+    let strong_attr: u16 = if native { ui.tokens.ATTR_BOLD } else { 0 }
     let token_theme: ui.tokens.Theme = match mode {
         .Light => .Light
         _ => .Dark,

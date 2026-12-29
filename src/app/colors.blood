@@ -1,0 +1,88 @@
+namespace btop.app
+
+priv fn cycle_preset(mode: btop.model.ThemeMode, forward: bool) -> btop.model.ThemeMode {
+    let n = btop.model.PRESETS.len()
+    for i in 0..n {
+        if mode == btop.model.PRESETS[i] {
+            return btop.model.PRESETS[(i + if forward { 1 } else { n - 1 }) % n]
+        }
+    }
+    .Terminal
+}
+
+priv fn cycle_swatch(current: Option<tui.Color>, forward: bool) -> tui.Color {
+    let swatches: [u8; 16] = [6, 4, 5, 1, 3, 2, 14, 12, 13, 9, 11, 10, 15, 7, 8, 0]
+    let pos: u64 = if current.is_none() && forward { 1 } else { 0 }
+    if current is .Some(c) {
+        for i in 0..swatches.len() {
+            if c == tui.Color.ansi(swatches[i]) { pos = i + 1 }
+        }
+    }
+    let next = (pos + if forward { 1 } else { 16 }) % 17
+    if next == 0 { tui.Color.default() } else { tui.Color.ansi(swatches[next - 1]) }
+}
+
+// A complete typed spec previews immediately. Cancellation restores the prior override.
+priv fn preview_edit(mut st: btop.model.AppState) {
+    let color = parse_color(st.editor.input.text().trim())
+    st.colors.slots[st.editor.row - 1] = if color.is_some() { color } else { st.editor.previous }
+    st.editor.invalid = false
+}
+
+priv fn apply_edit(mut st: btop.model.AppState) -> bool {
+    if !st.editor.editing { return true }
+    let .Some(c) = parse_color(st.editor.input.text().trim()) else {
+        st.editor.invalid = true
+        return false
+    }
+    st.colors.slots[st.editor.row - 1] = .Some(c)
+    st.editor.editing = false
+    true
+}
+
+priv fn select_color(mut st: btop.model.AppState, row: u64, edit: bool) {
+    if st.editor.editing { st.colors.slots[st.editor.row - 1] = st.editor.previous }
+    st.editor.row = std.num.min(row, btop.model.COLOR_KEYS.len())
+    st.editor.editing = edit && st.editor.row > 0
+    if st.editor.editing { st.editor.previous = st.colors.slots[st.editor.row - 1] }
+    st.editor.invalid = false
+    st.editor.input.clear()
+}
+
+priv fn color_key(mut st: btop.model.AppState, code: u32, mods: u8, kind: u8) -> tui.Action {
+    let row = st.editor.row
+    if st.editor.editing {
+        match st.editor.input.handle_key(tui.KeyEvent { code, mods, kind }) {
+            .Submit => { let _ = apply_edit(mut st) }
+            .Cancel => select_color(mut st, row, false)
+            .Changed => preview_edit(mut st)
+            .None => ()
+        }
+        return .Redraw
+    }
+    let last = btop.model.COLOR_KEYS.len()
+    if chord_matches(code, mods, terminal.KEY_ESCAPE, 0) {
+        return update_msg(mut st, .CloseModal)
+    }
+    if chord_matches(code, mods, terminal.KEY_UP, 0) || chord_matches(code, mods, 'k', 0) {
+        return update_msg(mut st, .SelectColor(if row == 0 { last } else { row - 1 }))
+    }
+    if chord_matches(code, mods, terminal.KEY_DOWN, 0) || chord_matches(code, mods, 'j', 0) {
+        return update_msg(mut st, .SelectColor((row + 1) % (last + 1)))
+    }
+    let forward = chord_matches(code, mods, terminal.KEY_RIGHT, 0) || chord_matches(code, mods, 'l', 0)
+    if forward || chord_matches(code, mods, terminal.KEY_LEFT, 0) || chord_matches(code, mods, 'h', 0) {
+        return update_msg(mut st, .CycleColor { row, forward })
+    }
+    if enter_matches(code, mods) || chord_matches(code, mods, 'e', 0) {
+        if row == 0 { return update_msg(mut st, .CycleTheme) }
+        return update_msg(mut st, .EditColor(row))
+    }
+    if chord_matches(code, mods, 'd', 0) || chord_matches(code, mods, terminal.KEY_BACKSPACE, 0) {
+        return update_msg(mut st, .ResetColor)
+    }
+    if chord_matches(code, mods, 'T', 0) { return update_msg(mut st, .CycleTheme) }
+    if chord_matches(code, mods, 's', 0) { return update_msg(mut st, .SaveColors) }
+    if chord_matches(code, mods, 'r', 0) { return update_msg(mut st, .ResetColors) }
+    .None
+}

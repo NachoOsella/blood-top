@@ -1,0 +1,93 @@
+namespace btop.ui
+
+priv const SLOT_LABELS: [str; 18] = [
+    "Accent", "Background", "Surface", "Border", "Text", "Muted", "OK", "Warning", "Danger",
+    "Selection BG", "Selection FG", "CPU Chart", "Memory Chart", "Disk Read", "Disk Write",
+    "Net Down", "Net Up", "GPU Chart",
+]
+
+priv fn dialog_action(mut v: tui.View<btop.model.Msg>, key: str, label: str, msg: btop.model.Msg, fg: tui.Color, primary: bool) {
+    v.box_keyed(key, height: .fixed(1)) { v =>
+        v.on_click(msg)
+        v.text(label, foreground: fg, bold: true, reverse: primary)
+    }
+}
+
+priv fn preset_chips(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    for group in 0..2 {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            for col in 0..4 {
+                let i = group * 4 + col
+                let mode = btop.model.PRESETS[i]
+                let active = mode == st.theme_mode
+                let label = if mode == .HighContrast { "High Contrast" } else { theme_label(mode) }
+                v.indexed(i) { v =>
+                    v.box_keyed("preset", width: .FillWeight(1), height: .fixed(1)) { v =>
+                        v.on_click(btop.model.Msg.SetPreset(mode))
+                        v.text(if active { "▸ $label" } else { "  $label" },
+                            width: .Fill, foreground: if active { pal.accent } else { pal.text },
+                            bold: active, reverse: active && st.editor.row == 0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn color_slot(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette, original: Palette, i: u64) {
+    let row = i + 1
+    let active = st.editor.row == row
+    let color = st.colors.slots[i] ?? palette_slot(original, i)
+    let label = SLOT_LABELS[i]
+    let fg = if active { pal.accent } else { pal.text }
+    v.indexed(row) { v =>
+        v.row_keyed("slot", width: .FillWeight(1), height: .fixed(1), gap: 1) { v =>
+            v.on_click(btop.model.Msg.SelectColor(row))
+            v.text(if active { "▸ $label" } else { "  $label" }, width: .Fill, foreground: fg, bold: active, reverse: active)
+            v.box_keyed("swatch", height: .fixed(1)) { v =>
+                v.on_click(btop.model.Msg.CycleColor { row, forward: true })
+                v.text("██", foreground: palette_slot(pal, i))
+            }
+            v.box_keyed("value", width: .fixed(14), height: .fixed(1)) { v =>
+                v.on_click(btop.model.Msg.EditColor(row))
+                v.text(btop.app.color_spec(color), width: .Fill, foreground: pal.quiet, bold: st.colors.slots[i].is_some())
+            }
+        }
+    }
+}
+
+priv fn ui_colors_modal(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
+    let original = palette_for(st.theme_mode, .Truecolor)
+    let editing = st.editor.editing
+    let invalid = st.editor.invalid
+    let row = st.editor.row
+    tui.kit.modal(mut v, "colors", "Colors", width: .fixed(74), height: .fixed(22), padding: .x(2)) { v =>
+        v.on_backdrop_click(btop.model.Msg.CloseModal)
+        preset_chips(mut v, st, pal)
+        v.spacer(.Fill, .fixed(1))
+        for i in 0..9 {
+            v.row(width: .Fill, height: .fixed(1), gap: 3) { v =>
+                color_slot(mut v, st, pal, original, i)
+                color_slot(mut v, st, pal, original, i + 9)
+            }
+        }
+        v.spacer(.Fill, .Fill)
+        if editing {
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text(SLOT_LABELS[row - 1], foreground: pal.title, bold: true)
+                editor_input(mut v, "spec", st.editor.input, "Type a color", 32, pal)
+                if invalid { v.text("Invalid color", foreground: pal.danger, bold: true) }
+            }
+            v.text("Try #ff6b6b, palette:208, ansi:6, magenta or default", foreground: pal.quiet)
+        } else {
+            v.text("↑↓ Select   ←→ Cycle   Enter Edit   d Clear override", foreground: pal.text)
+            v.text("Bold values override the preset. Click a swatch to cycle.", foreground: pal.quiet)
+        }
+        v.divider(foreground: pal.border)
+        v.row(width: .Fill, height: .fixed(1), gap: 2, justify: .End) { v =>
+            dialog_action(mut v, "reset", if editing { "[Reset Terminal]" } else { "[r Reset Terminal]" }, .ResetColors, pal.quiet, false)
+            dialog_action(mut v, "close", if editing { "[Close]" } else { "[Esc Close]" }, .CloseModal, pal.text, false)
+            dialog_action(mut v, "save", if editing { " Save " } else { " s Save " }, .SaveColors, pal.accent, true)
+        }
+    }
+}

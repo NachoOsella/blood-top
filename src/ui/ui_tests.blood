@@ -232,11 +232,10 @@ priv fn ui_test_state(tab: btop.model.Tab, cat: btop.model.PerfCategory) -> btop
     }
 }
 
-priv fn ui_render_app(mut st: btop.model.AppState, cols: u16, rows: u16) -> tui.TestApp<btop.model.Msg> {
+priv fn ui_render_app(st: btop.model.AppState, cols: u16, rows: u16) -> tui.TestApp<btop.model.Msg> {
     let app: tui.TestApp<btop.model.Msg> = tui.TestApp.new<btop.model.Msg>(cols, rows);
     let n = app.draw() { v =>
-        let th = build_theme(st.theme_mode, v.color_depth());
-        draw_impl(mut st, mut v, move th)
+        draw(st, mut v)
     };
     assert n > 0u64;
     app
@@ -357,7 +356,7 @@ test "ui_frame_layout_and_audit_all_tabs_resolutions" {
         for ti in 0..4u64 {
             let tab = ui_test_tab(ti);
             let st = ui_test_state(tab, .Cpu);
-            let app = ui_render_app(mut st, cols, rows);
+            let app = ui_render_app(st, cols, rows);
             assert_frame_clean(app);
             assert app.contains("blood-top");
             match tab {
@@ -397,7 +396,7 @@ test "ui_performance_categories_layout_audit_and_sections" {
         for ci in 0..5u64 {
             let cat = ui_test_cat(ci);
             let st = ui_test_state(.Performance, cat);
-            let app = ui_render_app(mut st, cols, rows);
+            let app = ui_render_app(st, cols, rows);
             assert_frame_clean(app);
             match cat {
                 .Cpu => {
@@ -412,11 +411,13 @@ test "ui_performance_categories_layout_audit_and_sections" {
                 .Disk => {
                     assert app.contains("Block Devices");
                     assert app.contains("Read rate");
+                    assert app.contains("■ Read") && app.contains("■ Write")
                     assert app.contains("nvme0n1");
                 },
                 .Network => {
                     assert app.contains("Interfaces");
                     assert app.contains("RX rate");
+                    assert app.contains("■ Down") && app.contains("■ Up")
                     assert app.contains("eth0");
                 },
                 .Gpu => {
@@ -432,7 +433,7 @@ test "ui_performance_categories_layout_audit_and_sections" {
 test "ui_process_table_virtualization_responsive_tree_and_clicks" {
     // 80x24 hides User and Threads; 120x36 shows them.
     let st80 = ui_test_state(.Processes, .Cpu);
-    let app80 = ui_render_app(mut st80, 80u16, 24u16);
+    let app80 = ui_render_app(st80, 80u16, 24u16);
     assert_frame_clean(app80);
     assert app80.contains("Showing 52 / 52");
     assert app80.contains("▼");
@@ -443,7 +444,7 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
     let st120 = ui_test_state(.Processes, .Cpu);
     st120.sort_col = .Memory;
     st120.sort_desc = false;
-    let app120 = ui_render_app(mut st120, 120u16, 36u16);
+    let app120 = ui_render_app(st120, 120u16, 36u16);
     assert_frame_clean(app120);
     assert app120.contains("User");
     assert app120.contains("Threads");
@@ -451,10 +452,10 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
 
     // Virtualization only emits the visible slice.
     let st_scrolled = ui_test_state(.Processes, .Cpu);
-    st_scrolled.table.select(40u64, 52u64, 13u64);
-    let app_scrolled = ui_render_app(mut st_scrolled, 80u16, 24u16);
+    st_scrolled.table.select(40u64, 52u64, 14u64);
+    let app_scrolled = ui_render_app(st_scrolled, 80u16, 24u16);
     assert_frame_clean(app_scrolled);
-    assert app_scrolled.contains("worker-26");
+    assert app_scrolled.contains("worker-25");
     assert app_scrolled.contains("worker-38");
     assert !app_scrolled.contains("worker-39");
     assert !app_scrolled.contains("firefox");
@@ -462,14 +463,14 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
     // Tree prefixes appear when tree mode is enabled.
     let st_tree = ui_test_state(.Processes, .Cpu);
     st_tree.tree_mode = true;
-    let app_tree = ui_render_app(mut st_tree, 120u16, 36u16);
+    let app_tree = ui_render_app(st_tree, 120u16, 36u16);
     assert_frame_clean(app_tree);
     assert app_tree.contains("├─");
     assert app_tree.contains("└─");
 
     // Interaction: tab click, summary card click, header sort click, and row click.
     let st_click = ui_test_state(.Processes, .Cpu);
-    let app_click = ui_render_app(mut st_click, 80u16, 24u16);
+    let app_click = ui_render_app(st_click, 80u16, 24u16);
     let tab_id = tui.Id.root().child("app_root").child("topbar").child("topbar_tabs").child("tab_perf");
     match app_click.rt.node_rect(tab_id) {
         .Some(r) => {
@@ -527,7 +528,7 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
         .Some(r) => {
             match app_click.click(r.x, r.y) {
                 .Some(ix) => match app_click.rt.msg_at(ix) {
-                    .Some(m) => assert m == btop.model.Msg.CycleTheme,
+                    .Some(m) => assert m == btop.model.Msg.OpenColors,
                     .None => assert false,
                 },
                 .None => assert false,
@@ -556,7 +557,7 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
     st_search.search_input.set_text("fire");
     st_search.visible_indices.clear();
     st_search.visible_indices.push(0u64);
-    let app_search = ui_render_app(mut st_search, 80u16, 24u16);
+    let app_search = ui_render_app(st_search, 80u16, 24u16);
     assert_frame_clean(app_search);
     assert app_search.contains("fire");
     assert app_search.contains("Showing 1 / 52");
@@ -565,20 +566,22 @@ test "ui_process_table_virtualization_responsive_tree_and_clicks" {
 
 test "ui_summary_strip_hides_on_short_viewports" {
     let st_tall = ui_test_state(.Processes, .Cpu);
-    let app_tall = ui_render_app(mut st_tall, 80u16, 24u16);
+    let app_tall = ui_render_app(st_tall, 80u16, 24u16);
     assert app_tall.contains("8 cores");
 
     let st_short = ui_test_state(.Processes, .Cpu);
-    let app_short = ui_render_app(mut st_short, 80u16, 19u16);
+    let app_short = ui_render_app(st_short, 80u16, 19u16);
     assert_frame_clean(app_short);
     assert !app_short.contains("8 cores");
+    assert !ui_render_app(st_short, 80, 21).contains("8 cores")
+    assert ui_render_app(st_short, 80, 22).contains("8 cores")
     assert app_short.contains("Showing 52 / 52");
 }
 
 test "ui_modals_inspect_confirm_and_exited" {
     let st_inspect = ui_test_state(.Processes, .Cpu);
     st_inspect.modal = .Inspect { pid: 1234u32 };
-    let app_inspect = ui_render_app(mut st_inspect, 80u16, 24u16);
+    let app_inspect = ui_render_app(st_inspect, 80u16, 24u16);
     assert_frame_clean(app_inspect);
     assert app_inspect.contains("Process Inspector");
     assert app_inspect.contains("firefox");
@@ -595,13 +598,13 @@ test "ui_modals_inspect_confirm_and_exited" {
 
     let st_missing = ui_test_state(.Processes, .Cpu);
     st_missing.modal = .Inspect { pid: 999_999u32 };
-    let app_missing = ui_render_app(mut st_missing, 80u16, 24u16);
+    let app_missing = ui_render_app(st_missing, 80u16, 24u16);
     assert_frame_clean(app_missing);
     assert app_missing.contains("no longer running");
 
     let st_graceful = ui_test_state(.Processes, .Cpu);
     st_graceful.modal = .ConfirmSignal { pid: 1234u32, sig: 15i32, force: false };
-    let app_graceful = ui_render_app(mut st_graceful, 80u16, 24u16);
+    let app_graceful = ui_render_app(st_graceful, 80u16, 24u16);
     assert_frame_clean(app_graceful);
     assert app_graceful.contains("End Task");
     assert app_graceful.contains("SIGTERM");
@@ -610,7 +613,7 @@ test "ui_modals_inspect_confirm_and_exited" {
 
     let st_force = ui_test_state(.Processes, .Cpu);
     st_force.modal = .ConfirmSignal { pid: 1234u32, sig: 9i32, force: true };
-    let app_force = ui_render_app(mut st_force, 80u16, 24u16);
+    let app_force = ui_render_app(st_force, 80u16, 24u16);
     assert_frame_clean(app_force);
     assert app_force.contains("Force Kill");
     assert app_force.contains("SIGKILL");
@@ -619,7 +622,7 @@ test "ui_modals_inspect_confirm_and_exited" {
 
     let st_gone = ui_test_state(.Processes, .Cpu);
     st_gone.modal = .ConfirmSignal { pid: 999_999u32, sig: 15i32, force: false };
-    let app_gone = ui_render_app(mut st_gone, 80u16, 24u16);
+    let app_gone = ui_render_app(st_gone, 80u16, 24u16);
     assert_frame_clean(app_gone);
     assert app_gone.contains("no longer running");
 }
@@ -633,9 +636,9 @@ test "ui_theme_modes_draw_cleanly_and_mono_fallback" {
         };
         let st = ui_test_state(.Processes, .Cpu);
         st.theme_mode = mode;
-        let app = ui_render_app(mut st, 80u16, 24u16);
+        let app = ui_render_app(st, 80u16, 24u16);
         assert_frame_clean(app);
-        assert app.contains(theme_label(mode));
+        assert app.contains("[Colors]");
         assert app.contains("Showing 52 / 52");
     }
 
@@ -649,8 +652,7 @@ test "ui_theme_modes_draw_cleanly_and_mono_fallback" {
         st.theme_mode = mode;
         let app: tui.TestApp<btop.model.Msg> = tui.TestApp.new_mono<btop.model.Msg>(80u16, 24u16);
         let n = app.draw() { v =>
-            let th = build_theme(st.theme_mode, v.color_depth());
-            draw_impl(mut st, mut v, move th)
+            draw(st, mut v)
         };
         assert n > 0u64;
         assert_frame_clean(app);
@@ -673,10 +675,11 @@ test "ui_ansi_sanitization_all_untrusted_paths" {
     st.snapshot.net.interfaces[0].name = "e\u{1b}[34mth0";
     st.snapshot.gpu.name = "G\u{1b}[35mPU";
 
-    let app_proc = ui_render_app(mut st, 160u16, 40u16);
+    let app_proc = ui_render_app(st, 160u16, 40u16);
     assert_frame_clean(app_proc);
     assert app_proc.contains("EvilHost");
     assert app_proc.contains("BadProc");
+    assert app_proc.contains("CMD  cmdline --arg")
     assert app_proc.contains("user");
     assert !app_proc.contains("\u{1b}");
     assert !app_proc.contains("[31m");
@@ -688,7 +691,7 @@ test "ui_ansi_sanitization_all_untrusted_paths" {
     st_sys.snapshot.sensors[0].label = "Sen\u{1b}[32msor";
     st_sys.snapshot.disk.devices[0].name = "s\u{1b}[33mda";
     st_sys.snapshot.net.interfaces[0].name = "e\u{1b}[34mth0";
-    let app_sys = ui_render_app(mut st_sys, 120u16, 36u16);
+    let app_sys = ui_render_app(st_sys, 120u16, 36u16);
     assert_frame_clean(app_sys);
     assert app_sys.contains("EvilHost");
     assert app_sys.contains("Model");
@@ -703,7 +706,7 @@ test "ui_ansi_sanitization_all_untrusted_paths" {
     st_inspect.snapshot.procs[0].user = "us\u{1b}[31mer";
     st_inspect.snapshot.procs[0].cmdline = "cmd\u{1b}[31mline --arg";
     st_inspect.modal = .Inspect { pid: 1234u32 };
-    let app_inspect = ui_render_app(mut st_inspect, 80u16, 24u16);
+    let app_inspect = ui_render_app(st_inspect, 80u16, 24u16);
     assert_frame_clean(app_inspect);
     assert app_inspect.contains("BadProc");
     assert app_inspect.contains("user");
@@ -714,7 +717,7 @@ test "ui_ansi_sanitization_all_untrusted_paths" {
     let st_confirm = ui_test_state(.Processes, .Cpu);
     st_confirm.snapshot.procs[0].name = "Bad\u{1b}[31mProc";
     st_confirm.modal = .ConfirmSignal { pid: 1234u32, sig: 15i32, force: false };
-    let app_confirm = ui_render_app(mut st_confirm, 80u16, 24u16);
+    let app_confirm = ui_render_app(st_confirm, 80u16, 24u16);
     assert_frame_clean(app_confirm);
     assert app_confirm.contains("BadProc");
     assert !app_confirm.contains("\u{1b}");
@@ -729,7 +732,7 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
     let st_proc = ui_test_state(.Processes, .Cpu);
     let th_proc = build_theme(mode, depth);
     let v_proc = tui.View.new<btop.model.Msg>(256u64, 80u16, 24u16, th_proc);
-    draw_impl(mut st_proc, mut v_proc, build_theme(mode, depth));
+    draw_impl(st_proc, mut v_proc, build_theme(mode, depth));
     v_proc.finish_build();
     let l_proc = tui.engine.Laid.new(256u64);
     tui.engine.layout(v_proc.decl, 80u16, 24u16, mut l_proc);
@@ -760,7 +763,7 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
         let st = ui_test_state(.Performance, cat);
         let th = build_theme(mode, depth);
         let v = tui.View.new<btop.model.Msg>(512u64, 120u16, 36u16, th);
-        draw_impl(mut st, mut v, build_theme(mode, depth));
+        draw_impl(st, mut v, build_theme(mode, depth));
         v.finish_build();
         let l = tui.engine.Laid.new(512u64);
         tui.engine.layout(v.decl, 120u16, 36u16, mut l);
@@ -774,6 +777,10 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
                 match cat {
                     .Cpu | .Memory | .Gpu => assert top.contains("100%"),
                     .Disk | .Network => assert top.contains("KB/s") || top.contains("MB/s") || top.contains("B/s"),
+                }
+                if cat == .Cpu {
+                    let quarter = ui_test_row_range(g, a.y.to_u64() + (a.h.to_u64() + 1) / 4, a.x.to_u64(), a.w.to_u64())
+                    assert quarter.contains("75%") && quarter.contains("─")
                 }
                 let mid = ui_test_row_range(g, a.y.to_u64() + a.h.to_u64() / 2u64, a.x.to_u64(), a.w.to_u64());
                 match cat {
@@ -792,7 +799,7 @@ test "ui_braille_canvas_painting_bounds_and_peak_labels" {
     st_idle.history.disk_write.len = 32u64;
     let th_idle = build_theme(mode, depth);
     let v_idle = tui.View.new<btop.model.Msg>(256u64, 120u16, 36u16, th_idle);
-    draw_impl(mut st_idle, mut v_idle, build_theme(mode, depth));
+    draw_impl(st_idle, mut v_idle, build_theme(mode, depth));
     v_idle.finish_build();
     let l_idle = tui.engine.Laid.new(256u64);
     tui.engine.layout(v_idle.decl, 120u16, 36u16, mut l_idle);
@@ -838,11 +845,187 @@ test "ui_toast_banner_paused_topbar_and_sanitization" {
             message: "Sample \u{1b}[31mdelayed"
             expires_ns: 5_000_000_000u64
         });
-        let app = ui_render_app(mut st, cols, 24u16);
+        let app = ui_render_app(st, cols, 24u16);
         assert_frame_clean(app);
         assert app.contains("PAUSED");
         assert app.contains("Sample delayed");
         assert !app.contains("\u{1b}");
         assert !app.contains("[31m");
     }
+}
+
+test "terminal inherits native surfaces and uses ANSI accents at every color depth" {
+    for depth in [terminal.ColorDepth.Truecolor, .C256, .C16, .Mono] {
+        for mode in btop.model.PRESETS {
+            let th = theme_for(mode, depth)
+            assert th.depth == depth
+            assert th.title.attributes & ui.tokens.ATTR_BOLD != 0
+            if mode == .Terminal || depth == .Mono {
+                assert th.base.is_default() && th.sunken.is_default()
+                assert th.raised.is_default() && th.overlay.is_default()
+                assert th.text.foreground.is_default() && th.title.foreground.is_default()
+                assert th.selected.is_default()
+            }
+            if depth == .Mono {
+                assert th.accent.foreground.is_default()
+            } else if mode == .Terminal {
+                assert th.accent.foreground == tui.Color.ansi(6)
+                assert th.ok.foreground == tui.Color.ansi(2)
+                assert th.warn.foreground == tui.Color.ansi(3)
+                assert th.danger.foreground == tui.Color.ansi(1)
+                assert th.link.foreground.to_term() is .Ansi(_)
+                let pal = palette_for(mode, depth)
+                for i in 11..18 { assert palette_slot(pal, i).to_term() is .Ansi(_) }
+            }
+        }
+    }
+}
+
+test "all custom slots reach their palette targets and mono drops overrides" {
+    let colors = btop.model.ColorOverrides {}
+    for i in 0..colors.slots.len() {
+        colors.slots[i] = .Some(tui.Color.palette((i + 90).to_u8()))
+    }
+    let p = resolved_palette(.Terminal, .Truecolor, colors)
+    let mono = resolved_palette(.Nord, .Mono, colors)
+    for i in 0..colors.slots.len() {
+        assert colors.slots[i] == .Some(palette_slot(p, i))
+        assert palette_slot(mono, i).is_default()
+    }
+    assert p.title == p.text && p.raised == p.overlay && p.base == p.sunken
+    assert p.accent == p.border_focus
+}
+
+priv fn audit_appearance(st: btop.model.AppState, cols: u16, rows: u16, mono: bool) {
+    let app = if mono { tui.TestApp.new_mono<btop.model.Msg>(cols, rows) }
+        else { tui.TestApp.new<btop.model.Msg>(cols, rows) }
+    let depth = app.rt.caps.color
+    app.rt.set_theme(theme_for(st.theme_mode, depth, st.colors))
+    app.rt.paint_with_canvas(0,
+        { mut v => draw(st, mut v) },
+        { d, l, mut g => paint_canvases(d, l, st, st.theme_mode, depth, mut g) })
+    assert app.rt.commit() > 0
+    assert_frame_clean(app)
+    if st.modal is .Colors {
+        assert app.contains("Reset Terminal") && app.contains("High Contrast")
+        assert app.contains("GPU Chart") && app.contains("Selection FG")
+    }
+    if st.modal is .None && st.tab == .Processes {
+        assert app.contains("CMD  firefox --profile /tmp/profile")
+        assert app.contains("▸ firefox")
+        let style = terminal.cell_style(app.rt.grid, 3, 8)
+        if mono || st.theme_mode == .Terminal && st.colors.slots[9].is_none() {
+            assert style.attr.bits & ui.tokens.ATTR_REVERSE != 0
+        }
+    }
+}
+
+test "audit tabs, every performance category and dialogs across sizes and appearances" {
+    for appearance in 0..4 {
+        for size in 0..3 {
+            let (cols, rows) = ui_test_dims(size)
+            let st = ui_test_state(.Processes, .Cpu)
+            st.theme_mode = if appearance == 2 { .HighContrast } else { .Terminal }
+            if appearance == 1 || appearance == 3 {
+                st.colors = btop.app.parse_config("accent = #ff6b6b\nselection_bg = blue\nselection_fg = white\nchart_mem = palette:208").colors
+            }
+            for tab in 0..4 {
+                st.tab = ui_test_tab(tab)
+                if st.tab == .Performance {
+                    for cat in 0..5 {
+                        st.perf_cat = ui_test_cat(cat)
+                        audit_appearance(st, cols, rows, appearance == 3)
+                    }
+                } else {
+                    audit_appearance(st, cols, rows, appearance == 3)
+                }
+            }
+            st.tab = .Processes
+            st.modal = .Inspect(1234)
+            audit_appearance(st, cols, rows, appearance == 3)
+            st.modal = .ConfirmSignal { pid: 1234, sig: 9, force: true }
+            audit_appearance(st, cols, rows, appearance == 3)
+            st.modal = .Colors
+            audit_appearance(st, cols, rows, appearance == 3)
+            let _ = btop.app.update_msg(mut st, .EditColor(10))
+            audit_appearance(st, cols, rows, appearance == 3)
+        }
+    }
+}
+
+priv fn click_color(mut st: btop.model.AppState, id: tui.Id) {
+    let app = ui_render_app(st, 80, 24)
+    let .Some(r) = app.rt.node_rect(id) else {
+        assert false
+        return
+    }
+    let .Some(ix) = app.click(r.x, r.y) else {
+        assert false
+        return
+    }
+    let .Some(msg) = app.rt.msg_at(ix) else {
+        assert false
+        return
+    }
+    let _ = btop.app.update_msg(mut st, msg)
+}
+
+test "appearance mouse targets navigate presets, slots, swatches, input and actions" {
+    let st = ui_test_state(.Processes, .Cpu)
+    let root = tui.Id.root().child("app_root")
+    click_color(mut st, root.child("topbar").child("topbar_pills").child("theme_pill"))
+    assert st.modal is .Colors
+    let dialog = root.child("colors")
+    click_color(mut st, tui.Id.index(dialog, 4).child("preset"))
+    assert st.theme_mode == .Nord
+    let slot = tui.Id.index(dialog, 12).child("slot")
+    click_color(mut st, slot)
+    assert st.editor.row == 12
+    click_color(mut st, slot.child("swatch"))
+    assert st.colors.slots[11].is_some()
+    click_color(mut st, slot.child("value"))
+    assert st.editor.editing
+    st.editor.input.set_text("palette:208")
+    click_color(mut st, dialog.child("save"))
+    assert st.save_colors && st.colors.slots[11] == .Some(tui.Color.palette(208))
+    click_color(mut st, dialog.child("reset"))
+    assert st.theme_mode == .Terminal && st.colors.slots[11].is_none()
+    click_color(mut st, dialog.child("close"))
+    assert st.modal is .None
+}
+
+test "retained input focus, modal paste preview and save feedback at 80x24" {
+    let st = ui_test_state(.Processes, .Cpu)
+    st.theme_mode = .Terminal
+    let app = ui_render_app(st, 80, 24)
+    assert !app.rt.grid.cursor_visible
+    let _ = btop.app.update_msg(mut st, .FocusSearch)
+    let _ = app.draw() { v => draw(st, mut v) }
+    assert app.rt.grid.cursor_visible && app.rt.grid.cursor_row == 6
+    let _ = btop.app.update_msg(mut st, .OpenColors)
+    let _ = btop.app.update_msg(mut st, .EditColor(1))
+    let paste = terminal.Event.Paste { span: std.bytes.Span { off: 0, len: 7 } }
+    let _ = btop.app.handle_event(mut st, paste, b"#123456", 14)
+    let _ = app.draw() { v => draw(st, mut v) }
+    assert_frame_clean(app)
+    assert app.rt.grid.cursor_visible && app.contains("#123456")
+    assert st.colors.slots[0] == .Some(tui.Color.hex(0x123456))
+    assert st.search_input.is_empty()
+    let _ = btop.app.update_msg(mut st, .SaveColors)
+    btop.app.set_toast(mut st, .Ok, "Saved colors to test.conf", 0, 100)
+    let _ = app.draw() { v => draw(st, mut v) }
+    assert_frame_clean(app)
+    assert !app.rt.grid.cursor_visible
+    assert app.row(23).contains("Saved colors to test.conf")
+}
+
+test "wide charts keep the newest sample right aligned and handle large byte rates" {
+    let ring = btop.model.RingBuf.new(120)
+    ring.push(1)
+    assert chart_sample_index(ring, 300, 0).is_none()
+    assert chart_sample_index(ring, 300, 299) == .Some(0)
+    for i in 1..120 { ring.push(i) }
+    assert chart_sample_index(ring, 300, 0) == .Some(0)
+    assert chart_sample_index(ring, 300, 299) == .Some(119)
+    assert chart_y(std.u64.MAX - 1, std.u64.MAX, 64) <= 1
 }

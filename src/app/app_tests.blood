@@ -54,7 +54,7 @@ test "new_state defaults and interval clamp" {
     assert low.sort_col == .Cpu
     assert low.sort_desc
     assert !low.tree_mode && !low.user_only && !low.show_kernel && !low.paused
-    assert low.theme_mode == .Dark
+    assert low.theme_mode == .Terminal
     assert low.selected_pid == .None
     assert low.visible_indices.len() == 0
     assert low.modal is .None
@@ -74,7 +74,7 @@ test "parse_cli_args supports separate and inline values" {
     let args: Vec<str> = ["--help", "--version", "--once"]
     let opts = parse_cli_args(args)
     assert opts.show_help && opts.show_version && opts.once
-    assert opts.interval_ms == 1000 && opts.bench_samples == 0 && opts.theme == .Dark
+    assert opts.interval_ms == 1000 && opts.bench_samples == 0 && opts.theme == .Terminal
 
     let args2: Vec<str> = ["-h", "-V", "--bench-samples=7", "--interval=750", "--theme=light"]
     let opts2 = parse_cli_args(args2)
@@ -97,15 +97,15 @@ test "parse_cli_args ignores malformed and missing values safely" {
 
     let b: Vec<str> = ["--interval", "bogus", "--theme", "neon", "--bench-samples"]
     let o2 = parse_cli_args(b)
-    assert o2.interval_ms == 1000 && o2.theme == .Dark && o2.bench_samples == 0
+    assert o2.interval_ms == 1000 && o2.theme == .Terminal && o2.bench_samples == 0
 
     let c: Vec<str> = ["--interval=oops", "--theme=", "--bench-samples=999999999999999999999999999"]
     let o3 = parse_cli_args(c)
-    assert o3.interval_ms == 1000 && o3.theme == .Dark && o3.bench_samples == 0
+    assert o3.interval_ms == 1000 && o3.theme == .Terminal && o3.bench_samples == 0
 
     let d: Vec<str> = ["--interval", "--once", "--theme", "--version"]
     let o4 = parse_cli_args(d)
-    assert o4.interval_ms == 1000 && o4.theme == .Dark
+    assert o4.interval_ms == 1000 && o4.theme == .Terminal
     assert o4.once && o4.show_version
 }
 
@@ -515,11 +515,11 @@ test "update_msg tabs, toggles, pause, theme, refresh, modals, quit" {
     assert st.needs_sample
 
     let _ = update_msg(mut st, .CycleTheme)
+    assert st.theme_mode == .Dark
+    let _ = update_msg(mut st, .CycleTheme)
     assert st.theme_mode == .Light
     let _ = update_msg(mut st, .CycleTheme)
     assert st.theme_mode == .HighContrast
-    let _ = update_msg(mut st, .CycleTheme)
-    assert st.theme_mode == .Dark
 
     assert st.refresh_ms == 1000
     let _ = update_msg(mut st, .CycleRefresh)
@@ -805,7 +805,7 @@ test "handle_event global shortcuts" {
 
     let st6 = new_state(1000, btop.model.CliOptions {})
     let _ = handle_event(mut st6, press('T'), b"", 10)
-    assert st6.theme_mode == .Light
+    assert st6.theme_mode == .Dark
     let _ = handle_event(mut st6, press('?'), b"", 10)
     assert st6.tab == .Help
     let _ = handle_event(mut st6, press('?'), b"", 10)
@@ -954,5 +954,117 @@ test "mouse press is ignored and empty selection is safe" {
     let _ = handle_event(mut st, press(terminal.KEY_ENTER), b"", 10)
     assert st.modal is .None
     let _ = handle_event(mut st, press('x'), b"", 10)
+    assert st.modal is .None
+}
+
+test "color spec round trips names, indexed colors, RGB and terminal defaults" {
+    assert parse_color("default") == .Some(tui.Color.default())
+    assert parse_color("#4Cc9F0") == .Some(tui.Color.hex(0x4cc9f0))
+    assert color_spec(tui.Color.hex(0x000abc)) == "#000abc"
+    for i in 0..16 {
+        let c = tui.Color.ansi(i.to_u8())
+        assert parse_color("ansi:$i") == .Some(c)
+        assert parse_color(ANSI_NAMES[i]) == .Some(c)
+        assert color_spec(c) == ANSI_NAMES[i]
+    }
+    for i in 0..256 {
+        let c = tui.Color.palette(i.to_u8())
+        assert parse_color("palette:$i") == .Some(c)
+        assert parse_color(color_spec(c)) == .Some(c)
+    }
+    for bad in ["", "#", "#123", "#ffaazz", "#fffffff", "#éabcd", "ansi:16", "ansi:-1",
+                "palette:256", "palette:", "palette:1_0", "palette:9999999999999999999999999", "grey"] {
+        assert parse_color(bad).is_none()
+    }
+}
+
+test "theme config handles unknown keys, malformed lines, whitespace and all slots" {
+    let cfg = parse_config("  # hi\n theme = rosepine \r\nunknown = z\n\n accent = cyan\nbg = default\nchart_gpu = #ab01CD # comment\n")
+    assert cfg.warning.is_empty()
+    assert cfg.mode == .RosePine
+    assert cfg.colors.slots[0] == .Some(tui.Color.ansi(6))
+    assert cfg.colors.slots[1] == .Some(tui.Color.default())
+    assert cfg.colors.slots[17] == .Some(tui.Color.hex(0xab01cd))
+    let broken = parse_config("theme = nord\ntheme = missing\ntext = red\ntext = ??\nwarn\nunknown = ???")
+    assert !broken.warning.is_empty()
+    assert broken.mode == .Nord
+    assert broken.colors.slots[4] == .Some(tui.Color.ansi(1))
+    assert broken.colors.slots[7].is_none()
+    for i in 0..cfg.colors.slots.len() {
+        cfg.colors.slots[i] = .Some(tui.Color.palette((200 + i).to_u8()))
+    }
+    for mode in btop.model.PRESETS {
+        let roundtrip = parse_config(serialize_config(mode, cfg.colors))
+        assert roundtrip.mode == mode
+        assert roundtrip.warning.is_empty()
+        for i in 0..cfg.colors.slots.len() {
+            assert roundtrip.colors.slots[i] == cfg.colors.slots[i]
+        }
+    }
+}
+
+test "appearance CLI flags distinguish explicit terminal from an absent preset" {
+    assert !parse_cli_args([]).theme_explicit
+    for name in ["auto", "terminal", "high-contrast", "rosepine", "rose-pine", "catppuccin", "gruvbox"] {
+        let opts = parse_cli_args(["--theme", name.clone(), "--accent", "#FF6b6b", "--config", "/tmp/a b", "--no-config"])
+        assert opts.theme_explicit && parse_theme_value(name) == .Some(opts.theme)
+        assert opts.accent == .Some(tui.Color.hex(0xff6b6b))
+        assert opts.no_config && opts.config_path == "/tmp/a b"
+    }
+    let opts = parse_cli_args(["--theme=nord", "--config=test.conf", "--accent=palette:208"])
+    assert opts.theme == .Nord && opts.config_path == "test.conf"
+    assert new_state(1, opts).colors.slots[0] == .Some(tui.Color.palette(208))
+    let bad = parse_cli_args(["--theme", "nope", "--accent", "bad", "--config", "--no-config"])
+    assert !bad.warning.is_empty() && !bad.theme_explicit && bad.no_config && bad.accent.is_none()
+}
+
+priv fn color_press(mut st: btop.model.AppState, code: u32) {
+    let _ = handle_event(mut st, press(code), b"", 14)
+}
+
+test "colors previews typed values, validates, cancels, applies and queues save" {
+    let st = new_state(1, btop.model.CliOptions {})
+    for mode in btop.model.PRESETS {
+        assert st.theme_mode == mode
+        color_press(mut st, 'T')
+    }
+    assert st.theme_mode == .Terminal
+    color_press(mut st, 'C')
+    assert st.modal is .Colors && st.editor.row == 0
+    color_press(mut st, terminal.KEY_LEFT)
+    assert st.theme_mode == .RosePine
+    color_press(mut st, 'l')
+    assert st.theme_mode == .Terminal
+    color_press(mut st, terminal.KEY_DOWN)
+    color_press(mut st, 'l')
+    assert st.colors.slots[0].is_some()
+    color_press(mut st, 'd')
+    assert st.colors.slots[0].is_none()
+    color_press(mut st, 'e')
+    for c in "#aBc123".chars() { color_press(mut st, c) }
+    assert st.editor.editing && st.colors.slots[0] == .Some(tui.Color.hex(0xabc123))
+    color_press(mut st, terminal.KEY_ESCAPE)
+    assert !st.editor.editing && st.colors.slots[0].is_none()
+    color_press(mut st, terminal.KEY_ENTER)
+    color_press(mut st, 'q')
+    color_press(mut st, terminal.KEY_ENTER)
+    assert st.editor.invalid && !st.quit
+    color_press(mut st, terminal.KEY_BACKSPACE)
+    for c in "magenta".chars() { color_press(mut st, c) }
+    color_press(mut st, terminal.KEY_ENTER)
+    assert !st.editor.editing && st.colors.slots[0] == .Some(tui.Color.ansi(5))
+    color_press(mut st, 's')
+    assert st.save_colors
+    color_press(mut st, terminal.KEY_BACKSPACE)
+    assert st.colors.slots[0].is_none()
+    color_press(mut st, 'k')
+    color_press(mut st, 'k')
+    assert st.editor.row == 18
+    color_press(mut st, 'h')
+    assert st.colors.slots[17].is_some()
+    color_press(mut st, 'T')
+    color_press(mut st, 'r')
+    assert st.theme_mode == .Terminal && st.colors.slots[17].is_none()
+    color_press(mut st, terminal.KEY_ESCAPE)
     assert st.modal is .None
 }

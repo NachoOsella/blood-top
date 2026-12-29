@@ -213,6 +213,7 @@ pub struct ProcInfo {
     pub is_kernel: bool = false
     pub tree_depth: u16 = 0
     pub tree_last: bool = false
+    pub tree_lines: u8 = 0
     pub has_children: bool = false
 }
 
@@ -273,9 +274,44 @@ pub enum SortCol {
 /// Accessible color themes.
 @derive(Copy, Eq)
 pub enum ThemeMode {
+    Terminal
     Dark
     Light
     HighContrast
+    Nord
+    Catppuccin
+    Gruvbox
+    RosePine
+}
+
+pub const PRESETS: [ThemeMode; 8] = [
+    .Terminal, .Dark, .Light, .HighContrast, .Nord, .Catppuccin, .Gruvbox, .RosePine,
+]
+
+/// Stable order shared by the editor, config codec and palette resolver.
+pub const COLOR_KEYS: [str; 18] = [
+    "accent", "bg", "surface", "border", "text", "muted", "ok", "warn", "danger",
+    "selection_bg", "selection_fg", "chart_cpu", "chart_mem", "chart_disk_r",
+    "chart_disk_w", "chart_net_rx", "chart_net_tx", "chart_gpu",
+]
+
+pub struct ColorOverrides {
+    pub slots: [Option<tui.Color>; 18] = [.None; 18]
+}
+
+pub struct ThemeConfig {
+    pub mode: ThemeMode = .Terminal
+    pub colors: ColorOverrides = ColorOverrides {}
+    pub warning: str = ""
+}
+
+pub struct ColorEditor {
+    // Row zero selects the preset. Slots occupy rows 1 through 18.
+    pub row: u64 = 0
+    pub editing: bool = false
+    pub previous: Option<tui.Color> = .None
+    pub input: tui.TextInputState = tui.TextInputState.single_line()
+    pub invalid: bool = false
 }
 
 /// Semantic notification severity.
@@ -297,6 +333,7 @@ pub struct Toast {
 /// Active modal dialog state.
 @derive(Copy)
 pub enum ModalKind {
+    Colors
     None
     Inspect { pid: u32 }
     ConfirmSignal { pid: u32, sig: i32, force: bool }
@@ -321,6 +358,14 @@ pub enum Msg {
     ToggleKernel
     TogglePause
     CycleTheme
+    OpenColors
+    SetPreset(ThemeMode)
+    SelectColor(u64)
+    EditColor(u64)
+    CycleColor { row: u64, forward: bool }
+    ResetColor
+    ResetColors
+    SaveColors
     CycleRefresh
     OpenInspect(u32)
     RequestEndTask(u32)
@@ -358,14 +403,18 @@ pub fn HistoryState.new(cap: u64 = HISTORY_CAP) -> HistoryState {
 }
 
 /// Parsed command-line flags.
-@derive(Copy)
 pub struct CliOptions {
     pub show_help: bool = false
     pub show_version: bool = false
     pub once: bool = false
     pub bench_samples: u64 = 0
     pub interval_ms: u64 = 1000
-    pub theme: ThemeMode = .Dark
+    pub theme: ThemeMode = .Terminal
+    pub theme_explicit: bool = false
+    pub accent: Option<tui.Color> = .None
+    pub config_path: str = ""
+    pub no_config: bool = false
+    pub warning: str = ""
 }
 
 /// Entire interactive application state.
@@ -379,7 +428,10 @@ pub struct AppState {
     pub show_kernel: bool = false
     pub paused: bool = false
     pub refresh_ms: u64 = 1000
-    pub theme_mode: ThemeMode = .Dark
+    pub theme_mode: ThemeMode = .Terminal
+    pub colors: ColorOverrides = ColorOverrides {}
+    pub editor: ColorEditor = ColorEditor {}
+    pub save_colors: bool = false
     pub search_focused: bool = false
     pub search_input: tui.TextInputState
     pub table: tui.kit.TableState

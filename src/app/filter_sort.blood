@@ -5,6 +5,7 @@ priv struct TreeFrame {
     idx: u64,
     depth: u16,
     last: bool,
+    lines: u8 = 0,
 }
 
 priv fn ascii_lower_byte(b: u8) -> u8 {
@@ -110,6 +111,7 @@ pub fn reset_tree_metadata(mut st: btop.model.AppState) {
     for i in 0..st.snapshot.procs.len() {
         st.snapshot.procs[i].tree_depth = 0
         st.snapshot.procs[i].tree_last = false
+        st.snapshot.procs[i].tree_lines = 0
         st.snapshot.procs[i].has_children = false
     }
 }
@@ -145,6 +147,12 @@ priv fn emit_tree_dfs(
         out.push(idx)
         st.snapshot.procs[idx].tree_depth = frame.depth
         st.snapshot.procs[idx].tree_last = frame.last
+        st.snapshot.procs[idx].tree_lines = frame.lines
+        // Continue a vertical connector only for ancestors with following siblings.
+        let lines = frame.lines
+        if !frame.last && frame.depth > 0 && frame.depth < 8 {
+            lines |= 1 << frame.depth.to_u8()
+        }
         let child_depth = tree_depth_next(frame.depth)
         let child_count = children[idx].len()
         let cpos = child_count
@@ -155,7 +163,7 @@ priv fn emit_tree_dfs(
             let child = children[idx][cpos]
             if !visited[child] {
                 visited[child] = true
-                stack.push(TreeFrame { idx: child, depth: child_depth, last: next_is_last })
+                stack.push(TreeFrame { idx: child, depth: child_depth, last: next_is_last, lines })
                 next_is_last = false
                 any_child = true
             }

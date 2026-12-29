@@ -1,8 +1,8 @@
 namespace btop.ui
 
 /// Resolves the accessible `tui.Theme` for an application theme mode and terminal color depth.
-pub fn theme_for(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> tui.Theme {
-    build_theme(mode, depth)
+pub fn theme_for(mode: btop.model.ThemeMode, depth: terminal.ColorDepth, colors: btop.model.ColorOverrides = btop.model.ColorOverrides {}) -> tui.Theme {
+    build_theme(mode, depth, colors)
 }
 
 /// Paints every visible Braille chart canvas for the current application state.
@@ -18,25 +18,25 @@ pub fn paint_canvases(
 }
 
 /// Builds the complete accessible Task-Manager-style frame for the current application state.
-pub fn draw(mut st: btop.model.AppState, mut v: tui.View<btop.model.Msg>) {
+pub fn draw(st: btop.model.AppState, mut v: tui.View<btop.model.Msg>) {
     let depth = v.color_depth();
-    let themed = theme_for(st.theme_mode, depth);
-    draw_impl(mut st, mut v, move themed)
+    let themed = theme_for(st.theme_mode, depth, st.colors);
+    draw_impl(st, mut v, move themed)
 }
 
-priv fn draw_impl(mut st: btop.model.AppState, mut v: tui.View<btop.model.Msg>, move themed: tui.Theme) {
+priv fn draw_impl(st: btop.model.AppState, mut v: tui.View<btop.model.Msg>, move themed: tui.Theme) {
     let cols = v.width().to_u64();
     let rows = v.height().to_u64();
     let depth = v.color_depth();
     let mode = st.theme_mode;
     let _ = v.swap_theme(themed);
-    let pal = palette_for(mode, depth);
-    let show_summary = st.tab == btop.model.Tab.Processes && rows >= 20u64;
-    let has_toast = st.toast.is_some();
-    let summary_h: u64 = if show_summary { 7u64 } else { 0u64 };
+    let pal = resolved_palette(mode, depth, st.colors);
+    let show_summary = st.tab == btop.model.Tab.Processes && rows >= 22;
+    let has_toast = toast_above_footer(st)
+    let summary_h: u64 = if show_summary { 5u64 } else { 0u64 };
     let toast_h: u64 = if has_toast { 1u64 } else { 0u64 };
     let content_h = ui_sub_sat(rows, 1u64 + summary_h + toast_h + 1u64);
-    let view_rows = ui_sub_sat(content_h, 2u64);
+    let view_rows = process_rows(st, rows)
     let tab = st.tab;
     v.col_keyed("app_root", width: .Fill, height: .Fill, background: pal.base) { v =>
         ui_draw_top_bar(mut v, st, pal, cols)
@@ -45,16 +45,26 @@ priv fn draw_impl(mut st: btop.model.AppState, mut v: tui.View<btop.model.Msg>, 
         }
         v.col_keyed("content", width: .Fill, height: .Fill, gap: 0) { v =>
             match tab {
-                .Processes => ui_draw_processes(mut v, mut st, pal, cols, view_rows),
+                .Processes => ui_draw_processes(mut v, st, pal, cols, view_rows),
                 .Performance => ui_draw_performance(mut v, st, pal, content_h, cols),
                 .System => ui_draw_system(mut v, st, pal, content_h, cols),
                 .Help => ui_draw_help(mut v, pal, cols),
             }
         }
-        if has_toast {
-            ui_draw_toast(mut v, st)
+        if st.toast.is_some() { ui_draw_toast(mut v, st) }
+        if st.toast.is_none() || has_toast {
+            ui_draw_footer(mut v, st)
         }
-        ui_draw_footer(mut v, st)
         ui_draw_modals(mut v, st, pal)
     }
+}
+
+priv fn toast_above_footer(st: btop.model.AppState) -> bool {
+    st.toast.is_some() && !(st.modal is .Colors)
+}
+
+/// Two chrome rows, filter, headers and selected command. Summary and toast are optional.
+pub fn process_rows(st: btop.model.AppState, rows: u64) -> u64 {
+    let fixed: u64 = if rows >= 22 { 10 } else { 5 }
+    ui_sub_sat(rows, fixed + if toast_above_footer(st) { 1 } else { 0 })
 }

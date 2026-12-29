@@ -13,32 +13,8 @@ priv fn ui_fmt_i32(v: i32) -> str {
     out
 }
 
-priv fn ui_proc_dot(state: btop.model.ProcState) -> str {
-    match state {
-        .Running => "●"
-        .Sleeping => "○"
-        .DiskSleep => "◆"
-        .Stopped => "■"
-        .Zombie => "✕"
-        .Idle => "·"
-        .Unknown => "?"
-    }
-}
-
-priv fn ui_proc_label(state: btop.model.ProcState) -> str {
-    match state {
-        .Running => "Running"
-        .Sleeping => "Sleeping"
-        .DiskSleep => "Disk Wait"
-        .Stopped => "Stopped"
-        .Zombie => "Zombie"
-        .Idle => "Idle"
-        .Unknown => "Other"
-    }
-}
-
 priv fn ui_proc_status_text(state: btop.model.ProcState) -> str {
-    "${ui_proc_dot(state)} ${ui_proc_label(state)}"
+    "${btop.model.ProcState.short_dot(state)} ${btop.model.ProcState.label(state)}"
 }
 
 priv fn ui_proc_status_color(state: btop.model.ProcState, pal: Palette) -> tui.Color {
@@ -61,8 +37,8 @@ priv fn ui_tree_prefix(proc: btop.model.ProcInfo) -> str {
     let capped: u16 = if depth > 8u16 { 8u16 } else { depth };
     let out = ""
     if capped > 1u16 {
-        for _ in 1u16..capped {
-            out.push("│  ")
+        for level in 1u16..capped {
+            out.push(if proc.tree_lines & (1 << level.to_u8()) != 0 { "│  " } else { "   " })
         }
     }
     if proc.tree_last {
@@ -89,40 +65,42 @@ priv fn ui_filter_chip(
     };
     v.box_keyed(key, width: .Hug, height: .fixed(1), background: bg, padding: .x(1)) { v =>
         v.on_click(msg)
-        v.text(label, height: .fixed(1), foreground: fg, background: bg, bold: active, underline: active)
+        v.text(label, height: .fixed(1), foreground: fg, background: bg, bold: active, reverse: active && bg.is_default(), underline: active)
     }
 }
 
 priv fn ui_process_filter_bar(
     mut v: tui.View<btop.model.Msg>,
-    mut st: btop.model.AppState,
+    st: btop.model.AppState,
     pal: Palette,
 ) {
     let focused = st.search_focused;
     let shown = st.visible_indices.len();
     let total = ui_total_procs(st);
-    let count_txt = "Showing ${shown} / ${total}";
-    let border_col = if focused { pal.accent } else { pal.border };
+    let count_txt = "Showing ${shown} / ${total}"
+    if v.width() < 96 && (st.sort_col == .Threads || st.sort_col == .User) {
+        count_txt.push(if st.sort_col == .Threads { " · Thr" } else { " · User" })
+        count_txt.push(if st.sort_desc { " ▼" } else { " ▲" })
+    }
+
     let tree_on = st.tree_mode;
     let user_on = st.user_only;
     let kernel_on = st.show_kernel;
     v.row_keyed("filter_bar", width: .Fill, height: .fixed(1), gap: 1) { v =>
-        tui.text_input_themed(
-            mut v,
-            "proc_search",
-            mut st.search_input,
-            "/ Search processes...",
-            width: .Fill,
-            height: .fixed(1),
-            foreground: pal.text,
-            background: pal.sunken,
-            border_color: border_col,
-            placeholder_color: pal.faint,
-            border: .LeftThick,
-            padding: .x(1),
-        )
+        if focused {
+            let width = ui_sub_sat(v.width().to_u64(), count_txt.len() + 31)
+            editor_input(mut v, "proc_search", st.search_input, "Search name, PID, user or command", width, pal)
+        } else {
+            let query = st.search_input.text()
+            v.box_keyed("search", width: .Fill, height: .fixed(1), border: .LeftThick, border_color: pal.border, padding: .x(1), background: pal.sunken) { v =>
+                v.on_click(btop.model.Msg.FocusSearch)
+                v.text_untrusted(if query.is_empty() { "/ Search processes" } else { "/ $query" },
+                    width: .Fill, height: .fixed(1), foreground: if query.is_empty() { pal.quiet } else { pal.accent },
+                    dim: query.is_empty() && pal.quiet.is_default())
+            }
+        }
         ui_filter_chip(mut v, "chip_tree", "Tree", tree_on, btop.model.Msg.ToggleTree, pal)
-        ui_filter_chip(mut v, "chip_user", "My Procs", user_on, btop.model.Msg.ToggleUserOnly, pal)
+        ui_filter_chip(mut v, "chip_user", "Mine", user_on, btop.model.Msg.ToggleUserOnly, pal)
         ui_filter_chip(mut v, "chip_kernel", "Kernel", kernel_on, btop.model.Msg.ToggleKernel, pal)
         v.text(count_txt, height: .fixed(1), foreground: pal.quiet, cut: .Right)
     }
@@ -170,7 +148,7 @@ priv fn ui_process_header(
     pal: Palette,
 ) {
     v.row_keyed("proc_header", width: .Fill, height: .fixed(1), gap: 1, background: pal.raised) { v =>
-        ui_sort_header(mut v, "hdr_name", "Name", btop.model.SortCol.Name, sort_col, sort_desc, .Fill, .Start, pal)
+        ui_sort_header(mut v, "hdr_name", "  Name", btop.model.SortCol.Name, sort_col, sort_desc, .Fill, .Start, pal)
         ui_sort_header(mut v, "hdr_status", "Status", btop.model.SortCol.Status, sort_col, sort_desc, .fixed(PROC_STATUS_W), .Start, pal)
         ui_sort_header(mut v, "hdr_cpu", "CPU %", btop.model.SortCol.Cpu, sort_col, sort_desc, .fixed(PROC_CPU_W), .End, pal)
         ui_sort_header(mut v, "hdr_mem", "Memory", btop.model.SortCol.Memory, sort_col, sort_desc, .fixed(PROC_MEM_W), .End, pal)
@@ -197,59 +175,62 @@ priv fn ui_process_row(
     show_extra: bool,
     pal: Palette,
 ) {
+    let reverse = selected && pal.selected.is_default()
     let row_fg = if selected { pal.selection_fg } else { pal.text };
     let bold = selected;
-    let state_fg = if selected && pal.high_contrast { pal.selection_fg } else { ui_proc_status_color(proc.state, pal) };
+    let state_fg = if selected { pal.selection_fg } else { ui_proc_status_color(proc.state, pal) };
     let cpu_pm: u16 = if proc.cpu_permille > 1000u32 { 1000u16 } else { proc.cpu_permille.to_u16() };
-    let cpu_fg = if selected && pal.high_contrast { pal.selection_fg } else { usage_color(cpu_pm, pal) };
+    let cpu_fg = if selected { pal.selection_fg }
+        else if cpu_pm < 100 { pal.text }
+        else { usage_color(cpu_pm, pal) }
     let prefix_fg = if selected { row_fg } else { pal.faint };
     let cpu_txt = btop.util.fmt_permille(proc.cpu_permille);
     let mem_txt = btop.util.fmt_kib(proc.rss_kib);
     let threads_txt = fmt_u32(proc.threads);
     let pid_txt = fmt_u32(proc.pid);
-    let dot = ui_proc_dot(proc.state);
-    let state_label = ui_proc_label(proc.state);
-    tui.kit.table_row(mut v, row_index, selected, 1u8) { v =>
-        v.on_click(btop.model.Msg.SelectProcPid(proc.pid))
-        v.row_keyed("name_cell", width: .Fill, height: .fixed(1), gap: 0, clip: true) { v =>
-            if tree_mode {
-                let prefix = ui_tree_prefix(proc);
-                if prefix.len() > 0u64 {
-                    v.text(prefix, height: .fixed(1), foreground: prefix_fg)
+    let state_txt = ui_proc_status_text(proc.state)
+    // Rows take pointer input. The search field owns keyboard focus when mounted.
+    v.indexed(row_index) { v =>
+        v.row_keyed("tr", width: .Fill, height: .fixed(1), gap: 1, selected: selected) { v =>
+            v.on_click(btop.model.Msg.SelectProcPid(proc.pid))
+            v.row_keyed("name_cell", width: .Fill, height: .fixed(1), gap: 0, clip: true) { v =>
+                v.text(if selected { "▸ " } else { "  " }, foreground: row_fg, bold: selected, reverse: reverse)
+                if tree_mode {
+                    let prefix = ui_tree_prefix(proc);
+                    if prefix.len() > 0u64 {
+                        v.text(prefix, height: .fixed(1), foreground: prefix_fg, reverse: reverse)
+                    }
                 }
+                v.text_untrusted(proc.name, width: .Fill, height: .fixed(1), cut: .Right, foreground: row_fg, bold: bold, reverse: reverse)
             }
-            v.text_untrusted(proc.name, width: .Fill, height: .fixed(1), cut: .Right, foreground: row_fg, bold: bold)
+            v.text(state_txt, width: .fixed(PROC_STATUS_W), height: .fixed(1), foreground: state_fg, bold: bold, reverse: reverse)
+            v.text(cpu_txt, width: .fixed(PROC_CPU_W), height: .fixed(1), align: .End, cut: .Right, foreground: cpu_fg, bold: bold, reverse: reverse)
+            v.text(mem_txt, width: .fixed(PROC_MEM_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: bold, reverse: reverse)
+            if show_extra {
+                v.text(threads_txt, width: .fixed(PROC_THREADS_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: bold, reverse: reverse)
+                v.text_untrusted(proc.user, width: .fixed(PROC_USER_W), height: .fixed(1), cut: .Right, foreground: row_fg, bold: bold, reverse: reverse)
+            }
+            v.text(pid_txt, width: .fixed(PROC_PID_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: bold, reverse: reverse)
         }
-        v.row(width: .fixed(PROC_STATUS_W), height: .fixed(1), gap: 0) { v =>
-            v.text(dot, width: .fixed(1), height: .fixed(1), foreground: state_fg, bold: bold)
-            v.text(" ", width: .fixed(1), height: .fixed(1), foreground: row_fg)
-            v.text(state_label, width: .fixed(9), height: .fixed(1), cut: .Right, foreground: state_fg, bold: bold)
-        }
-        v.text(cpu_txt, width: .fixed(PROC_CPU_W), height: .fixed(1), align: .End, cut: .Right, foreground: cpu_fg, bold: bold)
-        v.text(mem_txt, width: .fixed(PROC_MEM_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: bold)
-        if show_extra {
-            v.text(threads_txt, width: .fixed(PROC_THREADS_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: bold)
-            v.text_untrusted(proc.user, width: .fixed(PROC_USER_W), height: .fixed(1), cut: .Right, foreground: row_fg, bold: bold)
-        }
-        v.text(pid_txt, width: .fixed(PROC_PID_W), height: .fixed(1), align: .End, cut: .Right, foreground: row_fg, bold: bold)
     }
 }
 
 priv fn ui_draw_processes(
     mut v: tui.View<btop.model.Msg>,
-    mut st: btop.model.AppState,
+    st: btop.model.AppState,
     pal: Palette,
     cols: u64,
     view_rows: u64,
 ) {
     let show_extra = cols >= 96u64;
     v.col_keyed("proc_root", width: .Fill, height: .Fill, gap: 0, padding: .x(1)) { v =>
-        ui_process_filter_bar(mut v, mut st, pal)
+        ui_process_filter_bar(mut v, st, pal)
         ui_process_header(mut v, st.sort_col, st.sort_desc, show_extra, pal)
         v.col_keyed("proc_body", width: .Fill, height: .Fill, clip: true) { v =>
             let row_count = st.visible_indices.len();
-            st.table.clamp(row_count, view_rows)
-            let (start, end) = st.table.visible_bounds(row_count, view_rows);
+            let table = st.table
+            table.clamp(row_count, view_rows)
+            let (start, end) = table.visible_bounds(row_count, view_rows);
             if row_count == 0u64 {
                 ui_process_empty(mut v, pal)
             } else {
@@ -260,6 +241,14 @@ priv fn ui_draw_processes(
                         ui_process_row(mut v, st.snapshot.procs[pidx], i, selected, st.tree_mode, show_extra, pal)
                     }
                 }
+            }
+        }
+        v.row_keyed("command", width: .Fill, height: .fixed(1), gap: 2, background: pal.sunken) { v =>
+            v.text("CMD", foreground: pal.accent, bold: true)
+            if btop.app.selected_proc_index(st) is .Some(idx) {
+                let proc = st.snapshot.procs[idx]
+                v.text_untrusted(if proc.cmdline.is_empty() { proc.name } else { proc.cmdline },
+                    width: .Fill, height: .fixed(1), foreground: pal.text, cut: .Right)
             }
         }
     }
@@ -307,17 +296,19 @@ priv fn ui_inspect_modal(
         mut v,
         "inspect_modal",
         "Process Inspector",
-        width: .Percent(92),
-        height: .Percent(86),
+        width: .Percent(92), max_width: 94,
+        height: .fixed(19),
         padding: .xy(1, 0),
         gap: 0,
     ) { v =>
+        v.on_backdrop_click(btop.model.Msg.CloseModal)
         v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
             v.text_untrusted(proc.name, width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.title, bold: true)
             v.text(status_txt, height: .fixed(1), foreground: status_color, bold: true)
         }
+        v.spacer(.Fill, .fixed(1))
         v.text("Command", height: .fixed(1), foreground: pal.quiet, bold: true)
-        v.scroll("inspect_cmd_scroll", width: .Fill, height: .fixed(2), focusable: false, scrollbar: false) { v =>
+        v.scroll("inspect_cmd_scroll", width: .Fill, height: .fixed(3), focusable: false, scrollbar: false) { v =>
             v.text_untrusted(cmd, width: .Fill, wrap: true, foreground: pal.text)
         }
         v.divider(foreground: pal.border)
@@ -330,7 +321,7 @@ priv fn ui_inspect_modal(
             ui_kv_cell(mut v, "Threads", threads_txt, false, pal)
         }
         v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
-            ui_kv_cell(mut v, "Status", ui_proc_label(proc.state), false, pal)
+            ui_kv_cell(mut v, "Status", btop.model.ProcState.label(proc.state), false, pal)
             ui_kv_cell(mut v, "Nice", nice_txt, false, pal)
         }
         v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
@@ -343,10 +334,10 @@ priv fn ui_inspect_modal(
         }
         v.spacer(.Fill, .Fill)
         v.row(width: .Fill, height: .fixed(1), gap: 1, justify: .End) { v =>
-            v.button("inspect_end", "End Task", btop.model.Msg.RequestEndTask(pid), padding: .x(1))
-            v.button("inspect_force", "Force Kill", btop.model.Msg.RequestForceKill(pid), padding: .x(1), emphasis: .Primary)
-            v.button("inspect_stop", "Pause/Resume", btop.model.Msg.RequestToggleStop(pid), padding: .x(1))
-            v.button("inspect_close", "Close", btop.model.Msg.CloseModal, padding: .x(1))
+            dialog_action(mut v, "inspect_stop", "[p Pause/Resume]", .RequestToggleStop(pid), pal.text, false)
+            dialog_action(mut v, "inspect_end", "[x End Task]", .RequestEndTask(pid), pal.warn, false)
+            dialog_action(mut v, "inspect_force", "[X Force Kill]", .RequestForceKill(pid), pal.danger, false)
+            dialog_action(mut v, "inspect_close", " Esc Close ", .CloseModal, pal.accent, true)
         }
     }
 }
@@ -362,10 +353,11 @@ priv fn ui_inspect_missing(mut v: tui.View<btop.model.Msg>, pid: u32, pal: Palet
         padding: .xy(1, 0),
         gap: 0,
     ) { v =>
+        v.on_backdrop_click(btop.model.Msg.CloseModal)
         v.text("Process ${pid_txt} is no longer running.", width: .Fill, height: .fixed(1), cut: .Right, foreground: pal.text)
         v.spacer(.Fill, .Fill)
         v.row(width: .Fill, height: .fixed(1), gap: 1, justify: .End) { v =>
-            v.button("inspect_close", "Close", btop.model.Msg.CloseModal, padding: .x(1))
+            dialog_action(mut v, "inspect_close", " Esc Close ", .CloseModal, pal.accent, true)
         }
     }
 }
@@ -376,50 +368,37 @@ priv fn ui_confirm_modal(
     pid: u32,
     force: bool,
 ) {
-    let pid_txt = fmt_u32(pid);
-    let found = ui_find_proc_index(st, pid);
-    if found is .Some(idx) {
-        let raw_name = st.snapshot.procs[idx].name;
-        let cleaned = terminal.sanitize(raw_name);
-        let safe_name = if cleaned.len() > 0u64 { cleaned } else { "process" };
-        let title = if force { "Force Kill Process" } else { "End Task" };
-        let ok_label = if force { "Force Kill" } else { "End Task" };
-        let prompt = if force {
-            "Force kill ${safe_name} (PID ${pid_txt}) with SIGKILL instead of graceful End Task (SIGTERM)? Unsaved work will be lost and the process cannot clean up."
+    let title = if force { "Force Kill" } else { "End Task" }
+    let pal = v.theme()
+    tui.kit.modal(mut v, "confirm_modal", title, width: .fixed(60), height: .fixed(11), padding: .x(2)) { v =>
+        v.on_backdrop_click(btop.model.Msg.CloseModal)
+        if ui_find_proc_index(st, pid) is .Some(idx) {
+            v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+                v.text_untrusted(st.snapshot.procs[idx].name, width: .Fill, foreground: pal.title.foreground, bold: true)
+                v.text("PID $pid", foreground: pal.quiet.foreground)
+            }
+            v.spacer(.Fill, .fixed(1))
+            let prompt = if force {
+                "SIGKILL stops the process immediately. Unsaved work will be lost."
+            } else {
+                "SIGTERM asks this process to exit. It may need time to save its work."
+            }
+            v.text(prompt, width: .Fill, wrap: true, foreground: pal.text.foreground)
+            v.spacer(.Fill, .Fill)
+            v.row(width: .Fill, height: .fixed(1), gap: 2, justify: .End) { v =>
+                dialog_action(mut v, "cancel", "[Esc Cancel]", .CloseModal, pal.text.foreground, false)
+                dialog_action(mut v, "confirm", " Enter $title ", .ConfirmSignal, pal.danger.foreground, true)
+            }
         } else {
-            "End ${safe_name} (PID ${pid_txt}) with SIGTERM? The process can save work and exit cleanly. Choose Force Kill to send SIGKILL immediately."
-        };
-        tui.kit.confirm_dialog(
-            mut v,
-            "confirm_modal",
-            title,
-            prompt,
-            btop.model.Msg.ConfirmSignal,
-            btop.model.Msg.CloseModal,
-            ok_label: ok_label,
-            cancel_label: "Cancel",
-            width: .fixed(60),
-            height: .fixed(13),
-        )
-    } else {
-        let prompt = "Process ${pid_txt} is no longer running.";
-        tui.kit.confirm_dialog(
-            mut v,
-            "confirm_modal",
-            "Process Exited",
-            prompt,
-            btop.model.Msg.CloseModal,
-            btop.model.Msg.CloseModal,
-            ok_label: "Close",
-            cancel_label: "Close",
-            width: .fixed(50),
-            height: .fixed(10),
-        )
+            v.text("Process $pid is no longer running.", foreground: pal.quiet.foreground)
+            dialog_action(mut v, "close", "[Esc Close]", .CloseModal, pal.text.foreground, false)
+        }
     }
 }
 
 priv fn ui_draw_modals(mut v: tui.View<btop.model.Msg>, st: btop.model.AppState, pal: Palette) {
     match st.modal {
+        .Colors => ui_colors_modal(mut v, st, pal)
         .None => (),
         .Inspect { pid } => {
             let found = ui_find_proc_index(st, pid);

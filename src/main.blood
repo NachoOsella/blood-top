@@ -19,7 +19,12 @@ priv fn help_text() -> str {
 
     Options:
       -i, --interval MS       Refresh interval in milliseconds (250..5000, default 1000)
-          --theme MODE        Color theme: dark, light, or hc (high contrast)
+          --theme MODE        Preset (default terminal) · dark, light, hc, nord,
+                              catppuccin, gruvbox, rose-pine
+          --accent COLOR      Override accent (default, cyan, ansi:6, palette:208, #RRGGBB)
+          --config PATH       Read and save appearance here (XDG config directory
+                              or ~/.config/blood-top/theme.conf by default)
+          --no-config         Disable appearance file reads and writes
           --once              Collect two samples (150ms apart), print summary, and exit
           --bench-samples N   Benchmark N collector samples after 3 warmups and exit
       -V, --version           Show version and exit
@@ -28,7 +33,8 @@ priv fn help_text() -> str {
     Keybindings:
       1-4 / Tab / Shift-Tab   Switch tabs (Processes, Performance, System, Help)
       /                       Search processes by name, PID, user, or command
-      Arrows / j / k / PgUp   Navigate process table or Performance categories
+      Up / Down / j / k       Navigate processes or Performance categories
+      c / m / d / n / g       CPU, Memory, Disk, Network, GPU in Performance
       Enter                   Inspect selected process
       x / Delete              End task (SIGTERM, with confirmation)
       X                       Force kill (SIGKILL, with confirmation)
@@ -37,7 +43,8 @@ priv fn help_text() -> str {
       t / u / K               Toggle tree view / my processes / kernel threads
       Space / F5              Pause updates / refresh now
       + / -                   Faster / slower refresh interval
-      T                       Cycle theme (Dark -> Light -> High Contrast)
+      T                       Cycle base preset
+      C                       Open Colors (arrows to change, Enter to edit, s to save)
       ?                       Toggle Help tab
       q / Ctrl-C              Quit
     """
@@ -59,7 +66,7 @@ priv fn run_once(opts: btop.model.CliOptions) -> u8 needs { std.sys.Fs, std.sys.
     let s = st.snapshot
     let out: str = "blood-top $VERSION"
     if !s.hostname.is_empty() {
-        out.push("  host: ${s.hostname}")
+        out.push("  host: ${terminal.sanitize(s.hostname)}")
     }
     out.push("  up: ${btop.util.fmt_duration(s.uptime_secs)}")
     out.push("  sample: ${s.sample_us} us\n")
@@ -98,7 +105,7 @@ priv fn run_once(opts: btop.model.CliOptions) -> u8 needs { std.sys.Fs, std.sys.
         let pmem = btop.util.pad_left(btop.util.fmt_kib(p.rss_kib), 8)
         let ptime = btop.util.pad_left(btop.util.fmt_cpu_time(p.cpu_time_secs), 7)
         let pstate = btop.model.ProcState.label(p.state)
-        out.push("$pid_s $pcpu $pmem $ptime  $pstate  ${p.name}\n")
+        out.push("$pid_s $pcpu $pmem $ptime  $pstate  ${terminal.sanitize(p.name)}\n")
     }
 
     if write_out_quiet(out) { 0 } else { 1 }
@@ -134,14 +141,42 @@ priv fn run_bench(count: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if write_out_quiet(line) { 0 } else { 1 }
 }
 
-priv fn estimate_view_rows(rows: u16) -> u64 {
-    let r = rows.to_u64()
-    if r >= 20 {
-        if r > 12 { r - 12 } else { 1 }
-    } else if r > 5 {
-        r - 5
-    } else {
-        1
+priv fn config_path(opts: btop.model.CliOptions) -> str needs { std.sys.Env } {
+    if opts.no_config { return "" }
+    if !opts.config_path.is_empty() { return opts.config_path.clone() }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if !xdg.is_empty() { return std.path.join(xdg, "blood-top/theme.conf") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return "" }
+    std.path.join(home, ".config/blood-top/theme.conf")
+}
+
+priv fn load_config(path: str) -> btop.model.ThemeConfig needs { std.sys.Fs } {
+    if path.is_empty() { return btop.model.ThemeConfig {} }
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        btop.app.parse_config(text)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => btop.model.ThemeConfig {}
+        std.sys.IoError { .. } => btop.model.ThemeConfig { warning: "Could not read $path" }
+        std.Malformed { .. } => btop.model.ThemeConfig { warning: "Invalid UTF-8 in $path" }
+    }
+}
+
+priv fn save_config(mut st: btop.model.AppState, path: str, now: u64) needs { std.sys.Fs } {
+    st.save_colors = false
+    if path.is_empty() {
+        btop.app.set_toast(mut st, .Warn, "Saving disabled · check --no-config, HOME or --config", now, TOAST_TTL_NS)
+        return
+    }
+    let text = btop.app.serialize_config(st.theme_mode, st.colors)
+    try {
+        let parent = std.path.parent(path) ?? ""
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        std.sys.Fs.write_atomic(path, text)?
+        btop.app.set_toast(mut st, .Ok, "Saved colors to $path", now, TOAST_TTL_NS)
+    } catch {
+        err => btop.app.set_toast(mut st, .Danger, "Could not save $path · ${err.kind.message()}", now, TOAST_TTL_NS)
     }
 }
 
@@ -209,6 +244,13 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
 
     let uid = btop.sys.self_uid()
     let st = btop.app.new_state(uid, opts)
+    let path = config_path(opts)
+    let cfg_file = load_config(path)
+    if !opts.theme_explicit { st.theme_mode = cfg_file.mode }
+    st.colors = cfg_file.colors
+    if opts.accent is .Some(c) { st.colors.slots[0] = .Some(c) }
+    let warning = if opts.warning.is_empty() { cfg_file.warning } else { opts.warning.clone() }
+    if !warning.is_empty() { btop.app.set_toast(mut st, .Warn, warning, h.now(), TOAST_TTL_NS) }
     let snap0 = collector.sample()
     btop.app.apply_snapshot(mut st, move snap0)
 
@@ -220,8 +262,7 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
     if ws.ws_col > 0 && ws.ws_row > 0 {
         rt.note_host_size(ws)
     }
-    rt.set_theme(btop.ui.theme_for(st.theme_mode, rt.caps.color))
-    let last_theme = st.theme_mode
+    rt.set_ground_follow(true)
 
     let scratch: [u8; 4096] = [0; 4096]
     let events: Vec<terminal.Event> = Vec.with_capacity(64)
@@ -231,7 +272,13 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
 
     while !st.quit && h.is_tty() {
         let now = h.now()
+        let had_toast = st.toast.is_some()
         btop.app.expire_toast(mut st, now)
+        if had_toast && st.toast.is_none() { rt.mark_dirty() }
+        if st.save_colors {
+            save_config(mut st, path, now)
+            rt.mark_dirty()
+        }
 
         if st.pending_signal.is_some() {
             dispatch_signal(mut st, now)
@@ -246,12 +293,6 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
             rt.mark_dirty()
         }
 
-        if st.theme_mode != last_theme {
-            rt.set_theme(btop.ui.theme_for(st.theme_mode, rt.caps.color))
-            last_theme = st.theme_mode
-            rt.mark_dirty()
-        }
-
         if rt.modes.want != 0 {
             if !h.apply(mut rt.modes) {
                 status = 1
@@ -260,17 +301,17 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
         }
 
         if rt.is_dirty() {
+            let table_rows = btop.ui.process_rows(st, rt.rows.to_u64())
+            st.table.clamp(st.visible_indices.len(), table_rows)
             let color_depth = rt.caps.color
             let theme_mode = st.theme_mode
+            rt.set_theme(btop.ui.theme_for(theme_mode, color_depth, st.colors))
             let t0 = std.perf.now_ns()
             rt.paint_with_canvas(
                 now,
-                { mut v => btop.ui.draw(mut st, mut v) },
-                { _d, _l, mut _g => () },
+                { mut v => btop.ui.draw(st, mut v) },
+                { d, l, mut g => btop.ui.paint_canvases(d, l, st, theme_mode, color_depth, mut g) },
             )
-            if st.modal is .None {
-                btop.ui.paint_canvases(rt.view.decl, rt.laid, st, theme_mode, color_depth, mut rt.grid)
-            }
             let _ = rt.commit()
             let t1 = std.perf.now_ns()
             st.last_render_us = if t1 >= t0 { (t1 - t0) / 1000 } else { 0 }
@@ -303,12 +344,13 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
             events.clear()
             rt.step_host_bytes(empty_bytes, false, ev_now, mut events)
             h.sync_input_deadline(rt.keys.deadline)
-            let view_rows = estimate_view_rows(rt.rows)
+            let view_rows = btop.ui.process_rows(st, rt.rows.to_u64())
             for ev in events {
                 if ev is terminal.Event.Resize { .. } {
                     rt.mark_dirty()
                 }
-                let routed = rt.route_event(ev)
+                // Reducer owns the keyboard, including Enter inside confirmation dialogs.
+                let routed: Option<u32> = if ev is .Key { .. } { .None } else { rt.route_event(ev) }
                 if routed is .Some(ix) {
                     if rt.msg_at(ix) is .Some(msg) {
                         match btop.app.update_msg(mut st, msg) {
