@@ -1,0 +1,166 @@
+namespace btop.util
+
+priv fn fmt_scaled_10(value: u64, unit: u64, suffix: str) -> str {
+    let whole = value / unit
+    let rem = value % unit
+    let tenths = (rem * 10) / unit
+    if whole >= 100 {
+        "$whole $suffix"
+    } else {
+        "$whole.$tenths $suffix"
+    }
+}
+
+/// Formats a byte count using binary units (B, KB, MB, GB, TB).
+pub fn fmt_bytes(bytes: u64) -> str {
+    let kib: u64 = 1024
+    let mib: u64 = kib * 1024
+    let gib: u64 = mib * 1024
+    let tib: u64 = gib * 1024
+    if bytes < kib {
+        "$bytes B"
+    } else if bytes < mib {
+        fmt_scaled_10(bytes, kib, "KB")
+    } else if bytes < gib {
+        fmt_scaled_10(bytes, mib, "MB")
+    } else if bytes < tib {
+        fmt_scaled_10(bytes, gib, "GB")
+    } else {
+        fmt_scaled_10(bytes, tib, "TB")
+    }
+}
+
+/// Formats a KiB value using human-readable units.
+pub fn fmt_kib(kib: u64) -> str {
+    let mib: u64 = 1024
+    let gib: u64 = mib * 1024
+    let tib: u64 = gib * 1024
+    if kib < mib {
+        "$kib KB"
+    } else if kib < gib {
+        fmt_scaled_10(kib, mib, "MB")
+    } else if kib < tib {
+        fmt_scaled_10(kib, gib, "GB")
+    } else {
+        fmt_scaled_10(kib, tib, "TB")
+    }
+}
+
+/// Formats bytes per second (e.g. "12.4 MB/s").
+pub fn fmt_rate(bps: u64) -> str {
+    let base = fmt_bytes(bps)
+    "$base/s"
+}
+
+/// Formats a permille value (e.g. 142 -> "14.2%", 1000 -> "100.0%").
+pub fn fmt_permille(pm: u32) -> str {
+    let whole = pm / 10
+    let tenths = pm % 10
+    "$whole.$tenths%"
+}
+
+priv fn push_two_digits(mut out: str, val: u64) {
+    if val < 10 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, val)
+}
+
+/// Formats uptime/duration seconds (e.g. "2d 4h 12m", "12h 14m", "4m 09s", "18s").
+pub fn fmt_duration(secs: u64) -> str {
+    let days = secs / 86_400
+    let rem_d = secs % 86_400
+    let hours = rem_d / 3_600
+    let rem_h = rem_d % 3_600
+    let mins = rem_h / 60
+    let s = rem_h % 60
+    if days > 0 {
+        "${days}d ${hours}h ${mins}m"
+    } else if hours > 0 {
+        "${hours}h ${mins}m"
+    } else if mins > 0 {
+        let out: str = "${mins}m "
+        push_two_digits(mut out, s)
+        out.push("s")
+        out
+    } else {
+        "${s}s"
+    }
+}
+
+/// Formats cumulative CPU time in seconds as MM:SS or H:MM:SS.
+pub fn fmt_cpu_time(secs: u64) -> str {
+    let hours = secs / 3_600
+    let mins = (secs % 3_600) / 60
+    let s = secs % 60
+    let out: str = ""
+    if hours > 0 {
+        std.text.push_u64(mut out, hours)
+        out.push(":")
+    }
+    push_two_digits(mut out, mins)
+    out.push(":")
+    push_two_digits(mut out, s)
+    out
+}
+
+/// Formats a temperature in millidegrees Celsius (e.g. 54300 -> "54°C").
+pub fn fmt_temp_mc(mc: i32) -> str {
+    if mc <= 0 {
+        return "--"
+    }
+    let deg = mc / 1000
+    "${deg}°C"
+}
+
+/// Formats a load average multiplied by 100 (e.g. 131 -> "1.31").
+pub fn fmt_load_x100(v: u32) -> str {
+    let whole = v / 100
+    let frac = v % 100
+    let out: str = ""
+    std.text.push_u64(mut out, whole.to_u64())
+    out.push(".")
+    push_two_digits(mut out, frac.to_u64())
+    out
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+/// Returns true if haystack contains needle using ASCII case-insensitive matching.
+pub fn ascii_lower_contains(haystack: str, needle: str) -> bool {
+    let hb: [u8] = haystack
+    let nb: [u8] = needle
+    let hlen = hb.len()
+    let nlen = nb.len()
+    if nlen == 0 { return true }
+    if nlen > hlen { return false }
+    let limit = hlen - nlen + 1
+    for i in 0..limit {
+        let ok = true
+        for j in 0..nlen {
+            if ascii_lower_byte(hb[i + j]) != ascii_lower_byte(nb[j]) {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+/// Left-pads s with ASCII spaces to at least width bytes (for ASCII numeric strings).
+pub fn pad_left(s: str, width: u64) -> str {
+    let slen = s.len()
+    if slen >= width {
+        return s.clone()
+    }
+    let out: str = ""
+    let pad = width - slen
+    for _ in 0..pad {
+        out.push(" ")
+    }
+    out.push(s)
+    out
+}

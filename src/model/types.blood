@@ -1,0 +1,395 @@
+namespace btop.model
+
+/// Default number of historical samples retained for charts.
+pub const HISTORY_CAP: u64 = 120
+
+/// Canvas tag constants shared between layout declarations and Braille canvas painting.
+pub const CANVAS_PERF_MAIN: u32 = 1
+pub const CANVAS_CPU_SPARK: u32 = 2
+pub const CANVAS_MEM_SPARK: u32 = 3
+pub const CANVAS_DISK_SPARK: u32 = 4
+pub const CANVAS_NET_SPARK: u32 = 5
+
+/// Fixed-capacity ring buffer for chart histories (zero steady-state allocations).
+pub struct RingBuf {
+    pub data: Vec<u64>
+    pub cap: u64
+    pub head: u64
+    pub len: u64
+}
+
+pub fn RingBuf.new(cap: u64) -> RingBuf {
+    let real_cap: u64 = if cap == 0 { 1 } else { cap }
+    let data: Vec<u64> = Vec.with_capacity<u64>(real_cap)
+    for _ in 0..real_cap {
+        data.push(0)
+    }
+    RingBuf { data, cap: real_cap, head: 0, len: 0 }
+}
+
+pub fn RingBuf.push(mut r: RingBuf, val: u64) {
+    if r.cap == 0 { return }
+    r.data[r.head] = val
+    r.head = (r.head + 1) % r.cap
+    if r.len < r.cap {
+        r.len += 1
+    }
+}
+
+/// Returns the i-th value from oldest (0) to newest (r.len - 1).
+pub fn RingBuf.at(r: RingBuf, idx: u64) -> u64 {
+    if r.len == 0 || idx >= r.len { return 0 }
+    let start: u64 = if r.len < r.cap { 0 } else { r.head }
+    let pos: u64 = (start + idx) % r.cap
+    r.data[pos]
+}
+
+pub fn RingBuf.latest(r: RingBuf) -> u64 {
+    if r.len == 0 { return 0 }
+    let pos: u64 = if r.head == 0 { r.cap - 1 } else { r.head - 1 }
+    r.data[pos]
+}
+
+pub fn RingBuf.max_val(r: RingBuf) -> u64 {
+    let best: u64 = 0
+    for i in 0..r.len {
+        let v = r.at(i)
+        if v > best {
+            best = v
+        }
+    }
+    best
+}
+
+pub fn RingBuf.clear(mut r: RingBuf) {
+    r.head = 0
+    r.len = 0
+}
+
+/// Per-core CPU utilization sample (in permille: 0..=1000).
+@derive(Copy, Eq)
+pub struct CpuCoreSample {
+    pub id: u32 = 0
+    pub busy_permille: u16 = 0
+    pub user_permille: u16 = 0
+    pub sys_permille: u16 = 0
+    pub iowait_permille: u16 = 0
+}
+
+/// Aggregate CPU snapshot.
+pub struct CpuSnapshot {
+    pub total_permille: u16 = 0
+    pub user_permille: u16 = 0
+    pub sys_permille: u16 = 0
+    pub iowait_permille: u16 = 0
+    pub cores: Vec<CpuCoreSample> = []
+    pub model_name: str = ""
+    pub freq_mhz: u32 = 0
+    pub load1_x100: u32 = 0
+    pub load5_x100: u32 = 0
+    pub load15_x100: u32 = 0
+    pub ctxt_per_sec: u64 = 0
+    pub intr_per_sec: u64 = 0
+}
+
+/// Memory and swap snapshot (in KiB).
+@derive(Copy, Eq)
+pub struct MemSnapshot {
+    pub total_kib: u64 = 0
+    pub used_kib: u64 = 0
+    pub available_kib: u64 = 0
+    pub free_kib: u64 = 0
+    pub cached_kib: u64 = 0
+    pub buffers_kib: u64 = 0
+    pub swap_total_kib: u64 = 0
+    pub swap_used_kib: u64 = 0
+    pub used_permille: u16 = 0
+    pub swap_permille: u16 = 0
+}
+
+/// Single block device throughput sample.
+pub struct DiskDevSample {
+    pub name: str = ""
+    pub read_bps: u64 = 0
+    pub write_bps: u64 = 0
+    pub read_total_bytes: u64 = 0
+    pub write_total_bytes: u64 = 0
+    pub busy_permille: u16 = 0
+}
+
+/// Aggregate disk snapshot (whole disks only; partitions excluded from totals).
+pub struct DiskSnapshot {
+    pub devices: Vec<DiskDevSample> = []
+    pub total_read_bps: u64 = 0
+    pub total_write_bps: u64 = 0
+}
+
+/// Single network interface throughput sample.
+pub struct NetIfSample {
+    pub name: str = ""
+    pub rx_bps: u64 = 0
+    pub tx_bps: u64 = 0
+    pub rx_total_bytes: u64 = 0
+    pub tx_total_bytes: u64 = 0
+    pub is_up: bool = false
+}
+
+/// Aggregate network snapshot (loopback excluded from totals).
+pub struct NetSnapshot {
+    pub interfaces: Vec<NetIfSample> = []
+    pub total_rx_bps: u64 = 0
+    pub total_tx_bps: u64 = 0
+}
+
+/// Temperature sensor reading in millidegrees Celsius.
+pub struct SensorSample {
+    pub label: str = ""
+    pub temp_mc: i32 = 0
+    pub crit_mc: i32 = 0
+}
+
+/// GPU telemetry snapshot (sysfs/DRM when available).
+pub struct GpuSnapshot {
+    pub available: bool = false
+    pub name: str = ""
+    pub busy_permille: u16 = 0
+    pub vram_used_bytes: u64 = 0
+    pub vram_total_bytes: u64 = 0
+    pub temp_mc: i32 = 0
+}
+
+/// Plain-English process state.
+@derive(Copy, Eq)
+pub enum ProcState {
+    Running
+    Sleeping
+    DiskSleep
+    Stopped
+    Zombie
+    Idle
+    Unknown
+}
+
+pub fn ProcState.label(s: ProcState) -> str {
+    match s {
+        .Running => "Running"
+        .Sleeping => "Sleeping"
+        .DiskSleep => "Disk Wait"
+        .Stopped => "Stopped"
+        .Zombie => "Zombie"
+        .Idle => "Idle"
+        .Unknown => "Other"
+    }
+}
+
+pub fn ProcState.short_dot(s: ProcState) -> str {
+    match s {
+        .Running => "●"
+        .Sleeping => "○"
+        .DiskSleep => "◆"
+        .Stopped => "■"
+        .Zombie => "✕"
+        .Idle => "·"
+        .Unknown => "?"
+    }
+}
+
+/// Single process entry.
+pub struct ProcInfo {
+    pub pid: u32 = 0
+    pub ppid: u32 = 0
+    pub uid: u32 = 0
+    pub user: str = ""
+    pub name: str = ""
+    pub cmdline: str = ""
+    pub state: ProcState = .Unknown
+    pub cpu_permille: u32 = 0
+    pub rss_kib: u64 = 0
+    pub vsize_kib: u64 = 0
+    pub threads: u32 = 1
+    pub nice: i32 = 0
+    pub cpu_time_secs: u64 = 0
+    pub starttime_ticks: u64 = 0
+    pub is_kernel: bool = false
+    pub tree_depth: u16 = 0
+    pub tree_last: bool = false
+    pub has_children: bool = false
+}
+
+/// Complete point-in-time snapshot of the host.
+pub struct SystemSnapshot {
+    pub timestamp_ns: u64 = 0
+    pub uptime_secs: u64 = 0
+    pub hostname: str = ""
+    pub kernel_release: str = ""
+    pub sample_us: u64 = 0
+    pub cpu: CpuSnapshot = CpuSnapshot {}
+    pub mem: MemSnapshot = MemSnapshot {}
+    pub disk: DiskSnapshot = DiskSnapshot {}
+    pub net: NetSnapshot = NetSnapshot {}
+    pub gpu: GpuSnapshot = GpuSnapshot {}
+    pub sensors: Vec<SensorSample> = []
+    pub procs: Vec<ProcInfo> = []
+    pub total_procs: u32 = 0
+    pub running_procs: u32 = 0
+    pub total_threads: u32 = 0
+}
+
+pub fn SystemSnapshot.empty() -> SystemSnapshot {
+    SystemSnapshot {}
+}
+
+/// Top-level Task Manager tabs.
+@derive(Copy, Eq)
+pub enum Tab {
+    Processes
+    Performance
+    System
+    Help
+}
+
+/// Sub-category inside the Performance tab.
+@derive(Copy, Eq)
+pub enum PerfCategory {
+    Cpu
+    Memory
+    Disk
+    Network
+    Gpu
+}
+
+/// Process table sort columns.
+@derive(Copy, Eq)
+pub enum SortCol {
+    Name
+    Status
+    Cpu
+    Memory
+    Threads
+    User
+    Pid
+}
+
+/// Accessible color themes.
+@derive(Copy, Eq)
+pub enum ThemeMode {
+    Dark
+    Light
+    HighContrast
+}
+
+/// Semantic notification severity.
+@derive(Copy, Eq)
+pub enum ToastLevel {
+    Info
+    Ok
+    Warn
+    Danger
+}
+
+/// Transient toast banner shown above the footer.
+pub struct Toast {
+    pub level: ToastLevel = .Info
+    pub message: str = ""
+    pub expires_ns: u64 = 0
+}
+
+/// Active modal dialog state.
+pub enum ModalKind {
+    None
+    Inspect { pid: u32 }
+    ConfirmSignal { pid: u32, sig: i32, force: bool }
+}
+
+/// Signal request queued by the reducer for the main loop to dispatch.
+pub struct PendingSignal {
+    pub pid: u32
+    pub sig: i32
+    pub label: str
+}
+
+/// UI and keyboard messages handled by the reducer.
+@derive(Copy, Eq)
+pub enum Msg {
+    SelectTab(Tab)
+    SelectPerf(PerfCategory)
+    ClickSort(SortCol)
+    SelectProcPid(u32)
+    ToggleTree
+    ToggleUserOnly
+    ToggleKernel
+    TogglePause
+    CycleTheme
+    CycleRefresh
+    OpenInspect(u32)
+    RequestEndTask(u32)
+    RequestForceKill(u32)
+    RequestToggleStop(u32)
+    ConfirmSignal
+    CloseModal
+    FocusSearch
+    ClearSearch
+    RefreshNow
+    Quit
+}
+
+/// Rolling chart histories updated once per snapshot.
+pub struct HistoryState {
+    pub cpu_total: RingBuf
+    pub mem_permille: RingBuf
+    pub disk_read: RingBuf
+    pub disk_write: RingBuf
+    pub net_rx: RingBuf
+    pub net_tx: RingBuf
+    pub gpu_busy: RingBuf
+}
+
+pub fn HistoryState.new(cap: u64 = HISTORY_CAP) -> HistoryState {
+    HistoryState {
+        cpu_total: RingBuf.new(cap)
+        mem_permille: RingBuf.new(cap)
+        disk_read: RingBuf.new(cap)
+        disk_write: RingBuf.new(cap)
+        net_rx: RingBuf.new(cap)
+        net_tx: RingBuf.new(cap)
+        gpu_busy: RingBuf.new(cap)
+    }
+}
+
+/// Parsed command-line flags.
+pub struct CliOptions {
+    pub show_help: bool = false
+    pub show_version: bool = false
+    pub once: bool = false
+    pub bench_samples: u64 = 0
+    pub interval_ms: u64 = 1000
+    pub theme: ThemeMode = .Dark
+}
+
+/// Entire interactive application state.
+pub struct AppState {
+    pub tab: Tab = .Processes
+    pub perf_cat: PerfCategory = .Cpu
+    pub sort_col: SortCol = .Cpu
+    pub sort_desc: bool = true
+    pub tree_mode: bool = false
+    pub user_only: bool = false
+    pub show_kernel: bool = false
+    pub paused: bool = false
+    pub refresh_ms: u64 = 1000
+    pub theme_mode: ThemeMode = .Dark
+    pub search_focused: bool = false
+    pub search_input: tui.TextInputState
+    pub table: tui.kit.TableState
+    pub selected_pid: Option<u32> = .None
+    pub visible_indices: Vec<u64> = []
+    pub modal: ModalKind = .None
+    pub toast: Option<Toast> = .None
+    pub snapshot: SystemSnapshot
+    pub history: HistoryState
+    pub current_uid: u32 = 0
+    pub last_render_us: u64 = 0
+    pub quit: bool = false
+    pub needs_sample: bool = false
+    pub pending_signal: Option<PendingSignal> = .None
+}

@@ -1,0 +1,18 @@
+namespace btop.sys
+
+/// Placeholder linear collector; implemented by the collector worker.
+pub linear struct LinuxCollector {
+    priv dummy: u8
+}
+
+pub fn LinuxCollector.open() -> LinuxCollector {
+    LinuxCollector { dummy: 0 }
+}
+
+pub fn LinuxCollector.sample(mut _c: LinuxCollector) -> btop.model.SystemSnapshot {
+    btop.model.SystemSnapshot.empty()
+}
+
+pub fn LinuxCollector.close(move c: LinuxCollector) {
+    let LinuxCollector { dummy: _ } = move c
+}

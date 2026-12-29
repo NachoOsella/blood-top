@@ -1,0 +1,11 @@
+namespace btop
+
+pub fn main() -> u8 {
+    let collector = btop.sys.LinuxCollector.open()
+    let snap = collector.sample()
+    btop.sys.LinuxCollector.close(move collector)
+    let st = btop.app.new_state(0, btop.model.CliOptions {})
+    btop.app.apply_snapshot(mut st, move snap)
+    let _ = btop.app.current_process_rows(st)
+    0
+}

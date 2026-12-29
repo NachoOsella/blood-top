@@ -1,0 +1,40 @@
+namespace btop.app
+
+/// Placeholder state constructor; implemented by the app reducer worker.
+pub fn new_state(uid: u32, opts: btop.model.CliOptions) -> btop.model.AppState {
+    btop.model.AppState {
+        refresh_ms: opts.interval_ms
+        theme_mode: opts.theme
+        search_input: tui.TextInputState.single_line()
+        table: tui.kit.TableState.new()
+        snapshot: btop.model.SystemSnapshot.empty()
+        history: btop.model.HistoryState.new()
+        current_uid: uid
+    }
+}
+
+pub fn apply_snapshot(mut st: btop.model.AppState, move snap: btop.model.SystemSnapshot) {
+    st.snapshot = snap
+}
+
+pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Action {
+    match msg {
+        .Quit => {
+            st.quit = true
+            .Quit
+        }
+        _ => .Redraw
+    }
+}
+
+pub fn handle_event(mut _st: btop.model.AppState, _ev: terminal.Event, _raw: [u8], _view_rows: u64) -> tui.Action {
+    .None
+}
+
+pub fn parse_cli_args(_args: Vec<str>) -> btop.model.CliOptions {
+    btop.model.CliOptions {}
+}
+
+pub fn current_process_rows(st: btop.model.AppState) -> u64 {
+    st.visible_indices.len()
+}

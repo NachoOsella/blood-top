@@ -1,0 +1,22 @@
+namespace btop.ui
+
+/// Placeholder UI module; implemented by the UI worker.
+pub fn theme_for(mode: btop.model.ThemeMode, depth: terminal.ColorDepth) -> tui.Theme {
+    match mode {
+        .Light => tui.Theme.light(depth)
+        _ => tui.Theme.dark(depth)
+    }
+}
+
+pub fn draw(mut _st: btop.model.AppState, mut v: tui.View<btop.model.Msg>) {
+    v.text("blood-top")
+}
+
+pub fn paint_canvases(
+    _d: tui.engine.Decl,
+    _l: tui.engine.Laid,
+    _st: btop.model.AppState,
+    _mode: btop.model.ThemeMode,
+    _depth: terminal.ColorDepth,
+    mut _g: terminal.Grid,
+) {}

@@ -1,0 +1,44 @@
+namespace btop.util
+
+test "fmt_bytes scales binary units" {
+    assert fmt_bytes(0) == "0 B"
+    assert fmt_bytes(512) == "512 B"
+    assert fmt_bytes(1024) == "1.0 KB"
+    assert fmt_bytes(1536) == "1.5 KB"
+    assert fmt_bytes(125 * 1024 * 1024) == "125 MB"
+    assert fmt_bytes(2 * 1024 * 1024 * 1024 + 512 * 1024 * 1024) == "2.5 GB"
+}
+
+test "fmt_kib and fmt_rate" {
+    assert fmt_kib(512) == "512 KB"
+    assert fmt_kib(2048) == "2.0 MB"
+    assert fmt_kib(3 * 1024 * 1024) == "3.0 GB"
+    assert fmt_rate(1024) == "1.0 KB/s"
+    assert fmt_rate(0) == "0 B/s"
+}
+
+test "fmt_permille duration cpu_time temp load" {
+    assert fmt_permille(0) == "0.0%"
+    assert fmt_permille(142) == "14.2%"
+    assert fmt_permille(1000) == "100.0%"
+    assert fmt_duration(18) == "18s"
+    assert fmt_duration(249) == "4m 09s"
+    assert fmt_duration(3600 * 12 + 60 * 14) == "12h 14m"
+    assert fmt_duration(86400 * 2 + 3600 * 4 + 60 * 5) == "2d 4h 5m"
+    assert fmt_cpu_time(252) == "04:12"
+    assert fmt_cpu_time(3725) == "1:02:05"
+    assert fmt_temp_mc(0) == "--"
+    assert fmt_temp_mc(54300) == "54°C"
+    assert fmt_load_x100(131) == "1.31"
+    assert fmt_load_x100(5) == "0.05"
+}
+
+test "ascii_lower_contains and pad_left" {
+    assert ascii_lower_contains("Firefox-Web", "fire")
+    assert ascii_lower_contains("systemd", "STEM")
+    assert ascii_lower_contains("abc", "")
+    assert !ascii_lower_contains("hi", "hello")
+    assert !ascii_lower_contains("blood", "rust")
+    assert pad_left("42", 5) == "   42"
+    assert pad_left("12345", 3) == "12345"
+}
