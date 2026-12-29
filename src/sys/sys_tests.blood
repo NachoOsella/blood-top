@@ -438,8 +438,12 @@ test "linux collector discovers live GPU telemetry when DRM is present" {
         if std.sys.Fs.exists("/sys/class/drm/card0/device") ?? false {
             assert s2.gpu.available
             assert s2.gpu.name.len() > 0
-            assert s2.gpu.max_freq_mhz > 0 || s2.gpu.vram_total_bytes > 0
-            assert s2.gpu.temp_mc > 0 || s2.sensors.len() == 0
+            // Virtual display adapters, as on CI runners, have a DRM card but no telemetry.
+            let name = s2.gpu.name.clone()
+            if name.ends_with("(xe)") || name.ends_with("(i915)") || name.ends_with("(amdgpu)") {
+                assert s2.gpu.max_freq_mhz > 0 || s2.gpu.vram_total_bytes > 0
+                assert s2.gpu.temp_mc > 0 || s2.sensors.len() == 0
+            }
         }
         LinuxCollector.close(move c)
     }
