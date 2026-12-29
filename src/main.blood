@@ -1,6 +1,6 @@
 namespace btop
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.1.1"
 const NS_PER_MS: u64 = 1_000_000
 const TOAST_TTL_NS: u64 = 4_000_000_000
 const ONCE_SAMPLE_DELAY_MS: i64 = 150
@@ -13,7 +13,7 @@ priv fn write_out_quiet(s: str) -> bool needs { std.sys.Stdio } {
 
 priv fn help_text() -> str {
     let text = """
-    blood-top 0.1.0 — fast, accessible Task-Manager TUI for Linux
+    blood-top 0.1.1 — fast, accessible Task-Manager TUI for Linux
 
     Usage: blood-top [OPTIONS]
 
