@@ -77,7 +77,7 @@ blood build btop.main -o ./blood-top --opt 3 --lto thin
 
 ## Colors and presets
 
-Press `T` to cycle through the 14 presets below. Terminal is the default and uses ANSI accents and a reverse-video selection with a `▸` marker. The UI also supports 256-color, 16-color and monochrome terminals.
+Press `T` to cycle through the 14 presets below. Your choice is remembered for the next run. Terminal is the default and uses ANSI accents and a reverse-video selection with a `▸` marker. The UI also supports 256-color, 16-color and monochrome terminals.
 
 | Preset | `--theme` and file name | Aliases |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ Press `T` to cycle through the 14 presets below. Terminal is the default and use
 
 ### Edit colors interactively
 
-Press **`C`** or click **[C Colors]**. Changes preview immediately. Switching presets keeps your overrides. Closing the dialog keeps changes for this session. Only **Save** writes the active preset and overrides to disk, including any CLI values currently in use.
+Press **`C`** or click **[C Colors]**. Changes preview immediately. Switching presets keeps your overrides. Choosing a preset saves it right away. Color overrides and **Reset Terminal** last for this session unless you press **Save**, which writes the active preset and overrides to disk, including any CLI values currently in use.
 
 | Action | Keyboard | Mouse |
 | --- | --- | --- |
@@ -119,7 +119,7 @@ Press **`C`** or click **[C Colors]**. Changes preview immediately. Switching pr
 
 ### Theme file
 
-The interactive UI uses `--config PATH` first, then `$XDG_CONFIG_HOME/blood-top/theme.conf` when that variable is nonempty, otherwise `~/.config/blood-top/theme.conf`. CLI theme and accent settings take precedence over the file. A missing file is fine. Save creates parent directories and rewrites the file with the active settings and standard comments.
+The interactive UI uses `--config PATH` first, then `$XDG_CONFIG_HOME/blood-top/theme.conf` when that variable is nonempty, otherwise `~/.config/blood-top/theme.conf`. CLI theme and accent settings take precedence over the file. A missing file is fine. Choosing a preset updates only the `theme` line. Save rewrites the file with the active settings and standard comments. Both create missing parent directories.
 
 ```ini
 # Example theme.conf

@@ -47,7 +47,7 @@ priv fn help_text() -> str {
       Left / Right / h / l    Collapse / expand selected process group
       Space / F5              Pause updates / refresh now
       + / -                   Faster / slower refresh interval
-      T                       Cycle base preset
+      T                       Cycle base preset (remembered for next time)
       C                       Open Colors (arrows to change, Enter to edit, s to save)
       ?                       Toggle Help tab
       q / Ctrl-C              Quit
@@ -187,6 +187,7 @@ priv fn load_config(path: str) -> btop.model.ThemeConfig needs { std.sys.Fs } {
 
 priv fn save_config(mut st: btop.model.AppState, path: str, now: u64) needs { std.sys.Fs } {
     st.save_colors = false
+    st.save_theme = false
     if path.is_empty() {
         btop.app.set_toast(mut st, .Warn, "Saving disabled · check --no-config, HOME or --config", now, TOAST_TTL_NS)
         return
@@ -199,6 +200,26 @@ priv fn save_config(mut st: btop.model.AppState, path: str, now: u64) needs { st
         btop.app.set_toast(mut st, .Ok, "Saved colors to $path", now, TOAST_TTL_NS)
     } catch {
         err => btop.app.set_toast(mut st, .Danger, "Could not save $path · ${err.kind.message()}", now, TOAST_TTL_NS)
+    }
+}
+
+/// Remembers the chosen preset. Color overrides are only written by an explicit save.
+priv fn save_theme(mut st: btop.model.AppState, path: str, now: u64) needs { std.sys.Fs } {
+    st.save_theme = false
+    if path.is_empty() { return }
+    try {
+        let text = try {
+            btop.app.replace_theme(std.sys.Fs.read_text(path)?, st.theme_mode)
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => btop.app.serialize_config(st.theme_mode, btop.model.ColorOverrides {})
+            _ => ?
+        }
+        let parent = std.path.parent(path) ?? ""
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        std.sys.Fs.write_atomic(path, text)?
+    } catch {
+        std.sys.IoError { kind, .. } => btop.app.set_toast(mut st, .Danger, "Could not save theme to $path · ${kind.message()}", now, TOAST_TTL_NS)
+        std.Malformed { .. } => btop.app.set_toast(mut st, .Danger, "Theme not saved · invalid UTF-8 in $path", now, TOAST_TTL_NS)
     }
 }
 
@@ -345,6 +366,10 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
             save_config(mut st, path, now)
             rt.mark_dirty()
         }
+        if st.save_theme {
+            save_theme(mut st, path, now)
+            rt.mark_dirty()
+        }
 
         if st.pending_signal.is_some() {
             dispatch_signal(mut st, now)
@@ -442,6 +467,7 @@ priv fn run_tui(opts: btop.model.CliOptions) -> u8 needs {
         }
     }
 
+    if st.save_theme { save_theme(mut st, path, h.now()) }
     terminal.WakeChannel.close(move wch)
     let hc = terminal.Host.close(move h)
     if hc != 0 { 1 } else { status }

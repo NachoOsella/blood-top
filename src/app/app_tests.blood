@@ -1040,6 +1040,27 @@ test "appearance CLI flags distinguish explicit terminal from an absent preset" 
     assert !bad.warning.is_empty() && !bad.theme_explicit && bad.no_config && bad.accent.is_none()
 }
 
+test "choosing a preset queues a theme save and only changes the theme line" {
+    let st = new_state(1, btop.model.CliOptions {})
+    assert !st.save_theme
+    let _ = update_msg(mut st, .CycleTheme)
+    assert st.save_theme && !st.save_colors
+    st.save_theme = false
+    let _ = update_msg(mut st, .SetPreset(.Nord))
+    assert st.save_theme
+    st.save_theme = false
+    let _ = update_msg(mut st, .CycleColor { row: 0, forward: true })
+    assert st.save_theme
+    let _ = update_msg(mut st, .ResetColors)
+    assert !st.save_theme
+    let _ = update_msg(mut st, .CycleColor { row: 1, forward: true })
+    assert !st.save_theme
+
+    assert replace_theme("# mine\ntheme = nord\naccent = cyan\ntheme=dark\nother = 1\n", .Dracula) == "# mine\ntheme = dracula\naccent = cyan\nother = 1\n"
+    assert replace_theme("accent = cyan", .Nord) == "accent = cyan\ntheme = nord\n"
+    assert parse_config(replace_theme("", .Nord)).mode == .Nord
+}
+
 priv fn color_press(mut st: btop.model.AppState, code: u32) {
     let _ = handle_event(mut st, press(code), b"", 14)
 }

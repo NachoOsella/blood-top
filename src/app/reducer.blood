@@ -389,6 +389,7 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
         },
         .CycleTheme => {
             st.theme_mode = cycle_preset(st.theme_mode, true)
+            st.save_theme = true
             .Redraw
         }
         .OpenColors => {
@@ -398,6 +399,7 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
         }
         .SetPreset(mode) => {
             st.theme_mode = mode
+            st.save_theme = true
             select_color(mut st, 0, false)
             .Redraw
         }
@@ -413,6 +415,7 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
             select_color(mut st, row, false)
             if row == 0 {
                 st.theme_mode = cycle_preset(st.theme_mode, forward)
+                st.save_theme = true
             } else {
                 let i = st.editor.row - 1
                 st.colors.slots[i] = .Some(cycle_swatch(st.colors.slots[i], forward))
@@ -427,6 +430,7 @@ pub fn update_msg(mut st: btop.model.AppState, msg: btop.model.Msg) -> tui.Actio
         }
         .ResetColors => {
             st.theme_mode = .Terminal
+            st.save_theme = false
             select_color(mut st, 0, false)
             st.colors = btop.model.ColorOverrides {}
             .Redraw
